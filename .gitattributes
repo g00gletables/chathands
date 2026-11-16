@@ -1,0 +1,3 @@
+# Git не должен менять концы строк в файлах проекта: ChatHands.cmd обязан оставаться
+# с CRLF, а файлы в lib/ сверяются по SHA-256 (lib/THIRD-PARTY.md, tools/check.mjs).
+* -text

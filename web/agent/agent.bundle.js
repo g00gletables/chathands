@@ -1,0 +1,909 @@
+// СОБРАНО АВТОМАТИЧЕСКИ: tools/build-agent.mjs. Не править вручную.
+// Источники: web/agent/agent.src.js и web/shared/blocks.js.
+(() => {
+  'use strict';
+  // Только верхнее окно страницы: во вложенных кадрах сценарий не работает.
+  if (window.top !== window) return;
+  const webview = window.chrome && window.chrome.webview;
+  if (!webview) return;
+
+// Поиск блоков «@@PC {…}» в тексте. Файл без зависимостей: он целиком вставляется в
+// сценарий страницы чата (tools/build-agent.mjs), а панель подключает его как модуль.
+
+const PC_MARK = '@@PC';
+
+/**
+ * Находит блоки в тексте. Конец блока — закрывающая скобка объекта; пока её нет, блок
+ * не завершён.
+ * @param {string} text
+ * @returns {Array<{start:number, end:number, json:string, complete:boolean}>}
+ */
+function scanBlocks(text) {
+  const found = [];
+  let from = 0;
+  while (from < text.length) {
+    const at = text.indexOf(PC_MARK, from);
+    if (at < 0) break;
+    let pos = at + PC_MARK.length;
+    from = pos;
+    // «@@PC-RESULT» и слова вроде «@@PCx» — не блоки.
+    while (pos < text.length && /[\s\u00a0\u200b]/.test(text[pos])) pos += 1;
+    if (pos >= text.length) {
+      // Метка в самом конце текста: возможно, объект ещё печатается.
+      if (pos > at + PC_MARK.length || at + PC_MARK.length === text.length) found.push({ start: at, end: text.length, json: '', complete: false });
+      break;
+    }
+    if (text[pos] !== '{') continue;
+    const begin = pos;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let end = -1;
+    for (; pos < text.length; pos += 1) {
+      const ch = text[pos];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') inString = true;
+      else if (ch === '{' || ch === '[') depth += 1;
+      else if (ch === '}' || ch === ']') {
+        depth -= 1;
+        if (depth === 0) {
+          end = pos + 1;
+          break;
+        }
+      }
+    }
+    if (end < 0) {
+      found.push({ start: at, end: text.length, json: text.slice(begin), complete: false });
+      break;
+    }
+    found.push({ start: at, end, json: text.slice(begin, end), complete: true });
+    from = end;
+  }
+  return found;
+}
+
+function hashText(text) {
+  // Два независимых 32-разрядных хеша FNV-1a и длина: случайное совпадение неправдоподобно.
+  let a = 0x811c9dc5;
+  let b = 0x01000193;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    a = Math.imul(a ^ code, 0x01000193) >>> 0;
+    b = Math.imul(b ^ ((code << 5) | (code >>> 11)), 0x85ebca6b) >>> 0;
+  }
+  return `${text.length.toString(36)}-${a.toString(36)}-${b.toString(36)}`;
+}
+
+/** Ключ точного содержимого блока. */
+function blockKey(json) {
+  return hashText(json.trim());
+}
+
+/** Ключ без пробельных знаков: по нему блок на странице сравнивается с набранным в поле ввода. */
+function looseKey(json) {
+  return hashText(json.replace(/[\s\u00a0\u200b]+/g, ''));
+}
+
+// Сценарий ChatHands на странице чата. Хост вставляет его в каждую страницу до её
+// собственных сценариев (см. tools/build-agent.mjs: вокруг этого файла — функция, в которой
+// уже есть webview и поиск блоков из web/shared/blocks.js).
+//
+// Что он делает:
+//   • ищет в тексте страницы блоки «@@PC {…}» и сообщает о них панели;
+//   • следит за полем ввода: что в нём набрано и когда сообщение отправлено;
+//   • по поручению панели вставляет текст в поле ввода, читает его и нажимает «отправить».
+// Решений он не принимает и доступа к компьютеру не имеет. Панель считает всё, что от
+// него приходит, недоверенными данными.
+
+const post = (() => {
+  // Ссылки на нужные функции берутся сразу: страница не сможет их подменить позже.
+  const send = webview.postMessage.bind(webview);
+  const stringify = JSON.stringify;
+  return (message) => {
+    try {
+      send(stringify(message));
+    } catch (err) {
+      // связь с хостом пропала — делать нечего
+    }
+  };
+})();
+
+const cfg = { quietMs: 1500, inputSel: '', sendSel: '', outputSel: '', hideSelectors: '' };
+let hideSelectorList = [];
+const hiddenElements = new Map();
+
+function splitCssSelectors(value) {
+  const parts = [];
+  let start = 0;
+  let depth = 0;
+  let quote = '';
+  let escaped = false;
+  for (let i = 0; i < value.length; i += 1) {
+    const char = value[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (char === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      if (char === quote) quote = '';
+      continue;
+    }
+    if (char === '"' || char === "'") quote = char;
+    else if (char === '[' || char === '(') depth += 1;
+    else if (char === ']' || char === ')') depth = Math.max(0, depth - 1);
+    else if (char === ',' && depth === 0) {
+      const selector = value.slice(start, i).trim();
+      if (selector) parts.push(selector);
+      start = i + 1;
+    }
+  }
+  const last = value.slice(start).trim();
+  if (last) parts.push(last);
+  return parts.slice(0, 30);
+}
+
+function hideConfiguredElements() {
+  const matches = new Set();
+  for (const selector of hideSelectorList) {
+    try {
+      for (const element of document.querySelectorAll(selector)) {
+        if (element.style) matches.add(element);
+      }
+    } catch {
+      // Ошибочный селектор пропускается, другие продолжают работать.
+    }
+  }
+  for (const [element, prior] of hiddenElements) {
+    if (matches.has(element)) continue;
+    if (element.style.getPropertyValue('display') === 'none' && element.style.getPropertyPriority('display') === 'important') {
+      if (prior.display) element.style.setProperty('display', prior.display, prior.priority);
+      else element.style.removeProperty('display');
+    }
+    hiddenElements.delete(element);
+  }
+  for (const element of matches) {
+    const prior = hiddenElements.get(element);
+    if (!prior) hiddenElements.set(element, { display: element.style.getPropertyValue('display'), priority: element.style.getPropertyPriority('display') });
+    if (element.style.getPropertyValue('display') !== 'none' || element.style.getPropertyPriority('display') !== 'important') {
+      element.style.setProperty('display', 'none', 'important');
+    }
+  }
+}
+const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TEXTAREA', 'INPUT', 'SELECT', 'OPTION', 'BUTTON', 'SVG', 'CANVAS', 'IFRAME', 'HEAD', 'TITLE']);
+const BLOCK_TAGS = new Set(['P', 'DIV', 'PRE', 'LI', 'UL', 'OL', 'TABLE', 'TR', 'TD', 'TH', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER',
+  'MAIN', 'ASIDE', 'NAV', 'BLOCKQUOTE', 'BR', 'HR', 'FORM', 'DETAILS', 'SUMMARY', 'FIGURE']);
+// Кнопки с такими подписями — не «отправить».
+const NOT_SEND_WORDS = /attach|upload|file|voice|mic|record|dictat|stop|cancel|search|menu|setting|model|tool|plus|emoji|прикреп|голос|микрофон|останов|поиск/i;
+const SEND_WORDS = /send|submit|отправ|послать|enviar|senden|envoyer|发送|送信/i;
+const strip = (text) => String(text == null ? '' : text).replace(/[\s\u00a0\u200b\ufeff]+/g, '');
+
+// ───────────── текст страницы ─────────────
+
+let composer = null;
+let lastFocused = null;
+
+/** Весь текст страницы по порядку, кроме поля ввода, сценариев и кнопок. */
+function collectText() {
+  const parts = [];
+  const nodes = [];
+  const starts = [];
+  let length = 0;
+  const push = (text, node) => {
+    if (!text) return;
+    if (node) {
+      nodes.push(node);
+      starts.push(length);
+    }
+    parts.push(text);
+    length += text.length;
+  };
+  const walk = (parent) => {
+    for (let child = parent.firstChild; child; child = child.nextSibling) {
+      if (child.nodeType === 3) {
+        push(child.nodeValue, child);
+        continue;
+      }
+      if (child.nodeType !== 1) continue;
+      const tag = child.tagName.toUpperCase();
+      if (SKIP_TAGS.has(tag) || child === composer || child.isContentEditable) continue;
+      const boundary = BLOCK_TAGS.has(tag);
+      if (boundary) push('\n', null);
+      if (child.shadowRoot) walk(child.shadowRoot);
+      walk(child);
+      if (boundary) push('\n', null);
+    }
+  };
+  if (document.body) walk(document.body);
+  return { text: parts.join(''), nodes, starts };
+}
+
+/** Текстовый узел, в котором начинается знак с этим номером. */
+function nodeAt(page, offset) {
+  let low = 0;
+  let high = page.starts.length - 1;
+  let hit = -1;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    if (page.starts[middle] <= offset) {
+      hit = middle;
+      low = middle + 1;
+    } else {
+      high = middle - 1;
+    }
+  }
+  return hit < 0 ? null : page.nodes[hit];
+}
+
+// ───────────── поле ввода ─────────────
+
+const isVisible = (el) => {
+  if (!el || !el.isConnected) return false;
+  const box = el.getBoundingClientRect();
+  return box.width >= 20 && box.height >= 10 && getComputedStyle(el).visibility !== 'hidden';
+};
+const isEditable = (el) => el && el.nodeType === 1 && (el.tagName === 'TEXTAREA' || el.isContentEditable || el.getAttribute('role') === 'textbox') && !el.disabled && !el.readOnly;
+
+function queryAll(selector, root, out) {
+  try {
+    for (const el of root.querySelectorAll(selector)) out.push(el);
+  } catch (err) {
+    return out;
+  }
+  // Сайты на веб-компонентах прячут поле ввода в открытых теневых деревьях.
+  for (const el of root.querySelectorAll('*')) {
+    if (el.shadowRoot && out.length < 200) queryAll(selector, el.shadowRoot, out);
+  }
+  return out;
+}
+
+function findComposer() {
+  if (cfg.inputSel) {
+    const picked = queryAll(cfg.inputSel, document, [])[0];
+    composer = picked && isVisible(picked) ? picked : null;
+    return composer;
+  }
+  if (composer && isVisible(composer) && isEditable(composer)) return composer;
+  if (lastFocused && isVisible(lastFocused) && isEditable(lastFocused)) {
+    composer = lastFocused;
+    return composer;
+  }
+  const candidates = queryAll('textarea, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], [role="textbox"]', document, [])
+    .filter((el) => isVisible(el) && isEditable(el) && !el.closest('[aria-hidden="true"]'));
+  // Вложенные редактируемые элементы: берётся внешний.
+  const outer = candidates.filter((el) => !candidates.some((other) => other !== el && other.contains(el)));
+  let best = null;
+  let bestScore = -1;
+  for (const el of outer) {
+    const box = el.getBoundingClientRect();
+    // Поле чата обычно широкое и находится в нижней части окна.
+    const score = box.width * Math.min(box.height, 200) + (box.top > innerHeight / 2 ? 1e6 : 0);
+    if (score >= bestScore) {
+      best = el;
+      bestScore = score;
+    }
+  }
+  composer = best;
+  return composer;
+}
+
+function composerText(el) {
+  if (!el) return '';
+  if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') return el.value;
+  return el.innerText || el.textContent || '';
+}
+
+function focusEnd(el) {
+  el.focus();
+  if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+    const end = el.value.length;
+    try {
+      el.setSelectionRange(end, end);
+    } catch (err) {
+      // у некоторых полей выделение недоступно
+    }
+    return;
+  }
+  const selection = getSelection();
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  range.collapse(false);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+/** Запись текста в поле напрямую (запасной способ; основной — вставка средствами браузера). */
+function writeComposer(el, text, appendOnly) {
+  if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+    setter.call(el, appendOnly ? el.value + text : text);
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }
+  focusEnd(el);
+  if (!appendOnly) {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const selection = getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+  let done = false;
+  try {
+    done = document.execCommand('insertText', false, text);
+  } catch (err) {
+    done = false;
+  }
+  if (!done || !strip(composerText(el)).includes(strip(text))) {
+    if (appendOnly) el.append(document.createTextNode(text));
+    else el.textContent = text;
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+  }
+  return true;
+}
+
+function findSendButton(el) {
+  if (cfg.sendSel) {
+    const picked = queryAll(cfg.sendSel, document, [])[0];
+    return picked && isVisible(picked) ? picked : null;
+  }
+  // Кнопка ищется рядом с полем: в его форме или у ближайших предков.
+  let scope = el.closest('form');
+  let best = null;
+  let bestScore = 2;
+  const box = el.getBoundingClientRect();
+  for (let level = 0, parent = el.parentElement; !best && level < 6 && (scope || parent); level += 1) {
+    const root = scope || parent;
+    for (const button of root.querySelectorAll('button, [role="button"], input[type="submit"]')) {
+      if (!isVisible(button) || button.disabled || button.getAttribute('aria-disabled') === 'true' || button.contains(el)) continue;
+      const label = [button.getAttribute('aria-label'), button.getAttribute('title'), button.getAttribute('data-testid'), button.id, button.className && String(button.className), button.textContent].join(' ').slice(0, 300);
+      if (NOT_SEND_WORDS.test(label) && !SEND_WORDS.test(label)) continue;
+      const place = button.getBoundingClientRect();
+      let score = 0;
+      if (SEND_WORDS.test(label)) score += 5;
+      if (button.type === 'submit') score += 3;
+      if (button.querySelector('svg')) score += 1;
+      if (place.left >= box.left + box.width / 2 && place.top >= box.top - 20) score += 2;
+      if (score > bestScore) {
+        best = button;
+        bestScore = score;
+      }
+    }
+    if (scope) break;
+    parent = parent.parentElement;
+  }
+  return best;
+}
+
+// ───────────── отправленные сообщения и блоки ─────────────
+
+const reported = new Map(); // ключ блока → сколько его появлений уже сообщено
+const typed = new Set(); // блоки, которые были в поле ввода: это текст пользователя, а не ИИ
+let previousComposer = '';
+let triggerAt = 0; // когда в последний раз нажимали Enter или кнопку
+let sentAt = 0;
+let sentHref = '';
+let anchor = '';
+let beforeSend = new WeakSet(); // текст, который был на странице в момент отправки
+let pendingBefore = null;
+let pendingHref = '';
+let quiet = true;
+let quietTimer = 0;
+let scanTimer = 0;
+let lastPartial = '';
+let outputBefore = '';
+let responseSent = false;
+
+// Примета отправленного сообщения, по которой его можно узнать на странице: первые
+// несколько слов подряд (буквы и цифры сайт при показе не меняет, в отличие от разметки).
+// Пустая строка — сообщение слишком короткое, чтобы по нему что-то узнавать.
+function makeAnchor(stripped) {
+  const head = stripped.slice(0, 120);
+  // Ответ самого инструмента начинается с отметки и JSON: такое начало сайты показывают как есть.
+  if (head.startsWith(PC_MARK + '-RESULT')) return head.slice(0, 40);
+  const run = /[\p{L}\p{N}]{12,}/u.exec(head);
+  if (run) return run[0].slice(0, 40);
+  return '';
+}
+
+function selectedOutput() {
+  if (cfg.outputSel) {
+    try {
+      const nodes = document.querySelectorAll(cfg.outputSel);
+      const node = nodes[nodes.length - 1];
+      return node ? String(node.innerText || node.textContent || '').trim().slice(0, 100000) : '';
+    } catch {
+      return '';
+    }
+  }
+  // Без outputSel — весь текст страницы. Ответ потом выделяется как разница до и после.
+  return collectText().text.trim().slice(0, 200000);
+}
+
+// Выделяет ответ из разницы текста страницы до и после отправки сообщения.
+// Простой подход: находим общий префикс, берём хвост после него.
+// На чат-сайтах сообщения добавляются в конец, поэтому ответ — это «хвост» нового текста.
+function extractResponse(before, after) {
+  const b = String(before ?? '');
+  const a = String(after ?? '');
+  if (!a) return '';
+  if (!b) return a.trim().slice(0, 100000);
+  let i = 0;
+  const min = Math.min(b.length, a.length);
+  while (i < min && b.charCodeAt(i) === a.charCodeAt(i)) i += 1;
+  // Если общий префикс слишком короткий (страница сильно перестроилась) — берём весь текст.
+  const result = i > b.length * 0.5 ? a.slice(i).trim() : a.trim();
+  return result.slice(0, 100000);
+}
+
+function noteComposer() {
+  const el = findComposer();
+  const text = composerText(el);
+  if (text.includes(PC_MARK)) {
+    for (const block of scanBlocks(text)) {
+      if (block.complete && typed.size < 500) typed.add(looseKey(block.json));
+    }
+  }
+  const now = strip(text);
+  // Поле было с текстом и опустело сразу после Enter или нажатия кнопки — сообщение ушло.
+  if (previousComposer && !now && Date.now() - triggerAt < 4000) {
+    sentAt = Date.now();
+    sentHref = pendingHref || location.href;
+    anchor = makeAnchor(previousComposer);
+    beforeSend = pendingBefore || new WeakSet(collectText().nodes);
+    outputBefore = selectedOutput();
+    responseSent = false;
+    pendingBefore = null;
+    post({ t: 'sent' });
+  }
+  previousComposer = now;
+}
+
+function scan() {
+  scanTimer = 0;
+  noteComposer();
+  const page = collectText();
+  if (!page.text.includes(PC_MARK)) {
+    lastPartial = '';
+    return;
+  }
+  const found = scanBlocks(page.text);
+  const armed = sentAt > 0;
+  // Блок относится к ответу на наше сообщение, если его текста не было на странице в
+  // момент отправки, а разговор — тот же. Разговор тот же, если на странице виден
+  // отправленный текст; когда сообщение слишком короткое для такой проверки, остаётся
+  // сравнить адрес страницы. Так блоки другого разговора, открытого без перезагрузки
+  // страницы, не принимаются за свежий ответ ИИ.
+  let samePage = false;
+  if (armed) samePage = anchor ? strip(page.text).includes(anchor) : location.href === sentHref;
+  const isAfter = (block) => {
+    if (!armed || !samePage) return false;
+    const node = nodeAt(page, block.start);
+    return Boolean(node) && !beforeSend.has(node);
+  };
+  const counts = new Map();
+  const fresh = [];
+  lastPartial = '';
+  for (const block of found) {
+    if (!block.complete) {
+      if (isAfter(block)) lastPartial = block.json.slice(0, 200) || PC_MARK;
+      continue;
+    }
+    if (block.json.length > 1024 * 1024) continue;
+    const key = blockKey(block.json);
+    const count = (counts.get(key) || 0) + 1;
+    counts.set(key, count);
+    if (count > (reported.get(key) || 0) && fresh.length < 50) {
+      reported.set(key, count);
+      fresh.push({ text: block.json, n: count, own: typed.has(looseKey(block.json)), after: isAfter(block) });
+    }
+  }
+  if (fresh.length) post({ t: 'blocks', list: fresh });
+}
+
+function scheduleScan() {
+  if (!scanTimer) scanTimer = setTimeout(scan, 250);
+}
+
+function onQuiet() {
+  // Если сайт ещё генерирует ответ (кнопка Stop, aria-busy) — не объявляем тишину,
+  // ждём дальше. Решает проблему «раздумья» на сайтах типа GigaChat,
+  // где страница не меняется во время thinking, но генерация ещё идёт.
+  if (sentAt && !responseSent) {
+    const activity = OPS.isGenerating();
+    if (activity.generating) {
+      quietTimer = setTimeout(onQuiet, cfg.quietMs);
+      return;
+    }
+    // Проверка кнопки-якоря: если задана, ждём пока она снова станет активной.
+    if (cfg.sendSel && !anchorReady()) {
+      quietTimer = setTimeout(onQuiet, cfg.quietMs);
+      return;
+    }
+  }
+  clearTimeout(scanTimer);
+  scan();
+  quiet = true;
+  post(lastPartial ? { t: 'quiet', partial: lastPartial } : { t: 'quiet' });
+  if (sentAt && !responseSent) {
+    // Ответ ищем между маркерами @@REPLY и @@END в полном тексте страницы.
+    // Пример @@REPLY убран из промпта — ложных блоков нет.
+    // Берём последний найденный блок (самый свежий ответ).
+    const reply = scanReply(collectText().text);
+    if (reply) {
+      responseSent = true;
+      post({ t: 'response', text: reply });
+      return;
+    }
+    // Запасной вариант: outputSel или разница текста (если маркеров нет).
+    const output = selectedOutput();
+    if (output && output !== outputBefore) {
+      responseSent = true;
+      const text = cfg.outputSel ? output : extractResponse(outputBefore, output);
+      post({ t: 'response', text });
+    }
+  }
+}
+
+// Проверяет, активна ли кнопка-якорь (sendSel). Если кнопка disabled или скрыта —
+// генерация ещё идёт. Если активна — ответ готов.
+function anchorReady() {
+  if (!cfg.sendSel) return true;
+  try {
+    const el = document.querySelector(cfg.sendSel);
+    if (!el) return false;
+    if (!isVisible(el)) return false;
+    if (el.disabled) return false;
+    if (el.getAttribute('aria-disabled') === 'true') return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Ищет текст между маркерами @@REPLY и @@END. Берёт последний (самый свежий) блок.
+function scanReply(text) {
+  const replies = [];
+  let pos = 0;
+  while (pos < text.length) {
+    const start = text.indexOf('@@REPLY', pos);
+    if (start < 0) break;
+    let lineEnd = text.indexOf('\n', start);
+    if (lineEnd < 0) break;
+    const end = text.indexOf('@@END', lineEnd);
+    if (end < 0) break;
+    const reply = text.slice(lineEnd + 1, end).trim();
+    if (reply) replies.push(reply);
+    pos = end + 5;
+  }
+  return replies.length ? replies[replies.length - 1].slice(0, 100000) : '';
+}
+
+function onActivity() {
+  if (quiet) {
+    quiet = false;
+    post({ t: 'busy' });
+  }
+  clearTimeout(quietTimer);
+  quietTimer = setTimeout(onQuiet, cfg.quietMs);
+  scheduleScan();
+}
+
+// ───────────── поручения панели ─────────────
+
+const OPS = {
+  checkOutput() {
+    if (!cfg.outputSel) return { ok: true }; // без селектора — режим разницы текста, тоже работает
+    try {
+      document.querySelector(cfg.outputSel);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'invalid output selector' };
+    }
+  },
+  isGenerating() {
+    const roots = [document.body, ...Array.from(document.querySelectorAll('[aria-busy="true"], [data-testid*="stop" i], button[aria-label], button[title]'))];
+    for (const root of roots) {
+      if (!root || root.nodeType !== 1 || !isVisible(root)) continue;
+      if (root.getAttribute('aria-busy') === 'true') return { generating: true };
+      if (root === document.body) continue;
+      const label = [root.getAttribute('aria-label'), root.getAttribute('title'), root.getAttribute('data-testid'), root.textContent].join(' ').slice(0, 500).toLowerCase();
+      if (/stop generating|stop response|stop streaming|остановить генерац|остановить ответ|прекратить генерац|cancel response/.test(label)) return { generating: true };
+    }
+    return { generating: false };
+  },
+  prepare() {
+    const el = findComposer();
+    if (!el) return { found: false, empty: true };
+    focusEnd(el);
+    return { found: true, empty: strip(composerText(el)) === '' };
+  },
+  focus() {
+    const el = findComposer();
+    if (!el) return { ok: false };
+    focusEnd(el);
+    return { ok: true };
+  },
+  read() {
+    return { text: composerText(findComposer()).slice(0, 2000000) };
+  },
+  insert(message) {
+    const el = findComposer();
+    if (!el || typeof message.text !== 'string') return { ok: false };
+    return { ok: writeComposer(el, message.text, false) };
+  },
+  append(message) {
+    const el = findComposer();
+    if (!el || typeof message.text !== 'string') return { ok: false };
+    const prefix = strip(composerText(el)) ? '\n' : '';
+    return { ok: writeComposer(el, prefix + message.text, true) };
+  },
+  click() {
+    const el = findComposer();
+    // Пустое поле не отправляется: на многих сайтах та же кнопка в это время значит «остановить».
+    if (!el || strip(composerText(el)) === '') return { ok: false };
+    const button = findSendButton(el);
+    if (!button) return { ok: false };
+    markTrigger();
+    button.click();
+    return { ok: true };
+  },
+  pickStart(message) {
+    if (pickerActive) pickStop();
+    pickerField = typeof message.field === 'string' ? message.field : '';
+    pickerActive = true;
+    pickerOverlay = document.createElement('div');
+    pickerOverlay.style.cssText = 'position:fixed;border:2px solid #526f98;background:rgba(82,111,152,0.08);pointer-events:none;z-index:2147483647;transition:all 30ms ease;display:none;box-shadow:0 0 0 9999px rgba(0,0,0,0.15)';
+    document.body.appendChild(pickerOverlay);
+    pickerTip = document.createElement('div');
+    pickerTip.style.cssText = 'position:fixed;background:#1a1a2e;color:#fff;padding:4px 8px;border-radius:4px;font:12px/1.3 monospace;z-index:2147483647;pointer-events:none;display:none;max-width:500px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
+    document.body.appendChild(pickerTip);
+    pickerBanner = document.createElement('div');
+    pickerBanner.style.cssText = 'position:fixed;top:0;left:0;right:0;background:#526f98;color:#fff;padding:6px 12px;font:14px/1.3 sans-serif;z-index:2147483647;text-align:center;pointer-events:none';
+    pickerBanner.textContent = 'Выбор элемента: наведите курсор и кликните. Esc — отмена.';
+    document.body.appendChild(pickerBanner);
+    document.addEventListener('mousemove', onPickerMove, true);
+    document.addEventListener('click', onPickerClick, true);
+    document.addEventListener('keydown', onPickerKey, true);
+    return { ok: true };
+  },
+  pickStop() {
+    pickStop();
+    return { ok: true };
+  },
+};
+
+// ───────────── режим выбора селектора ─────────────
+
+let pickerActive = false;
+let pickerField = '';
+let pickerOverlay = null;
+let pickerTip = null;
+let pickerBanner = null;
+
+function pickStop() {
+  pickerActive = false;
+  if (pickerOverlay) { pickerOverlay.remove(); pickerOverlay = null; }
+  if (pickerTip) { pickerTip.remove(); pickerTip = null; }
+  if (pickerBanner) { pickerBanner.remove(); pickerBanner = null; }
+  document.removeEventListener('mousemove', onPickerMove, true);
+  document.removeEventListener('click', onPickerClick, true);
+  document.removeEventListener('keydown', onPickerKey, true);
+}
+
+function onPickerMove(e) {
+  if (!pickerActive) return;
+  const el = e.target;
+  if (!el || el === pickerOverlay || el === pickerTip || el === pickerBanner) return;
+  const rect = el.getBoundingClientRect();
+  pickerOverlay.style.display = 'block';
+  pickerOverlay.style.left = rect.left + 'px';
+  pickerOverlay.style.top = rect.top + 'px';
+  pickerOverlay.style.width = rect.width + 'px';
+  pickerOverlay.style.height = rect.height + 'px';
+  const info = describeElement(el);
+  pickerTip.style.display = 'block';
+  pickerTip.style.left = Math.min(e.clientX + 12, window.innerWidth - 400) + 'px';
+  pickerTip.style.top = Math.max(e.clientY - 30, 0) + 'px';
+  pickerTip.textContent = info;
+}
+
+function onPickerClick(e) {
+  if (!pickerActive) return;
+  e.preventDefault();
+  e.stopPropagation();
+  e.stopImmediatePropagation();
+  const el = e.target;
+  if (!el || el === pickerOverlay || el === pickerTip || el === pickerBanner) return;
+  const selector = generateSelector(el);
+  const field = pickerField;
+  pickStop();
+  post({ t: 'picker-result', field, selector });
+}
+
+function onPickerKey(e) {
+  if (!pickerActive) return;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    e.stopPropagation();
+    const field = pickerField;
+    pickStop();
+    post({ t: 'picker-result', field, selector: '' });
+  }
+}
+
+function describeElement(el) {
+  let s = el.tagName.toLowerCase();
+  if (el.id) s += '#' + el.id;
+  if (el.className && typeof el.className === 'string') {
+    const classes = el.className.trim().split(/\s+/).slice(0, 3);
+    if (classes.length) s += '.' + classes.join('.');
+  }
+  const ariaLabel = el.getAttribute('aria-label');
+  if (ariaLabel) s += ` [aria-label="${ariaLabel.slice(0, 40)}"]`;
+  return s.slice(0, 200);
+}
+
+function generateSelector(el) {
+  // 1. ID — в [id="..."]
+  if (el.id && /^[a-zA-Z][\w-]*$/.test(el.id)) {
+    try { if (document.querySelectorAll(`[id="${CSS.escape(el.id)}"]`).length === 1) return `[id="${CSS.escape(el.id)}"]`; } catch {}
+  }
+  // 2. data-testid
+  const testid = el.getAttribute('data-testid');
+  if (testid) {
+    const sel = `[data-testid="${CSS.escape(testid)}"]`;
+    try { if (document.querySelectorAll(sel).length === 1) return sel; } catch {}
+  }
+  // 3. aria-label
+  const ariaLabel = el.getAttribute('aria-label');
+  if (ariaLabel) {
+    const sel = `[aria-label="${CSS.escape(ariaLabel)}"]`;
+    try { if (document.querySelectorAll(sel).length === 1) return sel; } catch {}
+  }
+  // 4. Класс — в [class*="..."], стабильная часть без динамического хеша.
+  //    styled-components: Name__Sub-sc-hash-N → берём Name__Sub
+  //    CSS modules: name__hash → берём name
+  if (el.className && typeof el.className === 'string') {
+    const classes = el.className.trim().split(/\s+/).filter(c => c && /^[a-zA-Z_-]/.test(c));
+    for (const cls of classes) {
+      const stable = stableClassPart(cls);
+      if (!stable) continue;
+      const sel = `[class*="${CSS.escape(stable)}"]`;
+      try { if (document.querySelectorAll(sel).length === 1) return sel; } catch {}
+    }
+  }
+  // 5. Путь от ближайшего элемента с ID/testid/class
+  const parts = [];
+  let current = el;
+  while (current && current !== document.documentElement) {
+    let sel = current.tagName.toLowerCase();
+    if (current.id && /^[a-zA-Z][\w-]*$/.test(current.id)) {
+      parts.unshift(`[id="${CSS.escape(current.id)}"]`);
+      break;
+    }
+    const testid2 = current.getAttribute('data-testid');
+    if (testid2) {
+      parts.unshift(`[data-testid="${CSS.escape(testid2)}"]`);
+      break;
+    }
+    // Пытаемся использовать стабильный класс
+    if (current.className && typeof current.className === 'string') {
+      const classes = current.className.trim().split(/\s+/).filter(c => c && /^[a-zA-Z_-]/.test(c));
+      const stable = classes.map(stableClassPart).find(s => s);
+      if (stable) {
+        parts.unshift(`[class*="${CSS.escape(stable)}"]`);
+        break;
+      }
+    }
+    // nth-child как последний ресурс
+    const parent = current.parentElement;
+    if (parent && parent.children.length > 1) {
+      const index = Array.from(parent.children).indexOf(current) + 1;
+      sel += `:nth-child(${index})`;
+    }
+    parts.unshift(sel);
+    current = parent;
+  }
+  return parts.join(' > ');
+}
+
+// Выделяет стабильную часть имени класса, отбрасывая динамический хеш.
+function stableClassPart(cls) {
+  // styled-components: обрезаем по "-sc-"
+  const scIdx = cls.indexOf('-sc-');
+  if (scIdx > 0) return cls.slice(0, scIdx);
+  // CSS modules / хеш-суффикс: обрезаем по "__" + hex
+  const modMatch = cls.match(/^(.+?)__[a-f0-9]{5,}/i);
+  if (modMatch) return modMatch[1];
+  // Хеш-суффикс: обрезаем по "-" + hex (6+)
+  const hashMatch = cls.match(/^(.+?)-[a-f0-9]{6,}/i);
+  if (hashMatch) return hashMatch[1];
+  return cls;
+}
+
+function onHostMessage(event) {
+  let message;
+  try {
+    message = JSON.parse(event.data);
+  } catch (err) {
+    return;
+  }
+  if (!message || typeof message !== 'object') return;
+  if (message.t === 'cfg') {
+    if (Number.isFinite(message.quietMs)) cfg.quietMs = Math.min(20000, Math.max(300, message.quietMs));
+    cfg.inputSel = typeof message.inputSel === 'string' ? message.inputSel.slice(0, 300) : '';
+    cfg.sendSel = typeof message.sendSel === 'string' ? message.sendSel.slice(0, 300) : '';
+    cfg.outputSel = typeof message.outputSel === 'string' ? message.outputSel.slice(0, 300) : '';
+    cfg.hideSelectors = typeof message.hideSelectors === 'string' ? message.hideSelectors.slice(0, 2000) : '';
+    hideSelectorList = splitCssSelectors(cfg.hideSelectors);
+    hideConfiguredElements();
+    composer = null;
+    return;
+  }
+  if (message.t !== 'req' || !Object.prototype.hasOwnProperty.call(OPS, message.op)) return;
+  let reply;
+  try {
+    reply = OPS[message.op](message);
+  } catch (err) {
+    reply = { ok: false, error: String(err && err.message).slice(0, 200) };
+  }
+  post({ t: 're', id: message.id, ...reply });
+  // Поручение могло изменить поле ввода: запомнить набранное и заметить отправку.
+  setTimeout(noteComposer, 0);
+  scheduleScan();
+}
+
+// ───────────── запуск ─────────────
+
+function start() {
+  webview.addEventListener('message', onHostMessage);
+  const observer = new MutationObserver((records) => {
+    hideConfiguredElements();
+    const el = composer;
+    // Изменения внутри поля ввода (пользователь печатает) — не «ответ ИИ».
+    const outside = !el || records.some((record) => !el.contains(record.target));
+    if (outside) onActivity();
+    else scheduleScan();
+  });
+  observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+  document.addEventListener('focusin', (event) => {
+    if (isEditable(event.target)) lastFocused = event.target;
+  }, true);
+  document.addEventListener('input', scheduleScan, true);
+  // Эти обработчики срабатывают раньше обработчиков самого сайта.
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') markTrigger();
+  }, true);
+  document.addEventListener('pointerdown', markTrigger, true);
+  post({ t: 'hello', url: location.href });
+  scheduleScan();
+}
+
+// Нажат Enter или кнопка: возможно, сейчас уйдёт сообщение. Текст страницы запоминается
+// сразу — до того, как сайт начнёт показывать ответ, — а что сообщение действительно ушло,
+// станет ясно, когда поле опустеет (сайт очищает его не сразу, поэтому проверок несколько).
+function markTrigger() {
+  triggerAt = Date.now();
+  const text = strip(composerText(findComposer()));
+  if (text) {
+    previousComposer = text;
+    pendingBefore = new WeakSet(collectText().nodes);
+    pendingHref = location.href;
+  }
+  for (const delay of [50, 300, 1000, 2500]) setTimeout(noteComposer, delay);
+}
+
+if (document.documentElement && document.readyState !== 'loading') start();
+else document.addEventListener('DOMContentLoaded', start, { once: true });
+})();

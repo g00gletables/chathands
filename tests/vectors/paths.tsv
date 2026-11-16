@@ -1,0 +1,90 @@
+# Правила путей: общий набор примеров для web/shared/paths.js и src/core.ahk (HandsPaths.Normalize).
+# Строка: «путь от ИИ» <TAB> ожидание. Ожидание: «=путь от рабочей папки» (с косыми чертами) или «!код ошибки».
+# %XX — знак с этим кодом; (empty) — пустая строка. Рабочая папка задаётся строкой @root.
+@root	C:\Work\Проект
+
+# обычные пути
+a.txt	=a.txt
+dir/a.txt	=dir/a.txt
+dir\sub\a.txt	=dir/sub/a.txt
+./a.txt	=a.txt
+dir//a.txt	=dir/a.txt
+dir/./a.txt	=dir/a.txt
+dir/	=dir
+(empty)	=(empty)
+.	=(empty)
+./	=(empty)
+привет мир.txt	=привет мир.txt
+.env	=.env
+.git/config	=.git/config
+a.b.c.txt	=a.b.c.txt
+%20leading.txt	=%20leading.txt
+com.txt	=com.txt
+console.log	=console.log
+nullable.txt	=nullable.txt
+com10.txt	=com10.txt
+~tmp~1.txt	=~tmp~1.txt
+100%25.txt	=100%25.txt
+
+# выход из рабочей папки
+..	!traversal
+../a.txt	!traversal
+..\a.txt	!traversal
+a/../b	!traversal
+a/../../b	!traversal
+a/..	!traversal
+
+# путь от корня, сетевой путь, буква диска, поток
+/a.txt	!absolute
+\a.txt	!absolute
+\\server\share\a.txt	!absolute
+//server/share/a.txt	!absolute
+\\?\C:\Windows\win.ini	!absolute
+C:\Windows\win.ini	!bad_colon
+c:a.txt	!bad_colon
+D:\Work\Проект\a.txt	!bad_colon
+a.txt:stream	!bad_colon
+a.txt::$DATA	!bad_colon
+dir:a/b	!bad_colon
+
+# полный путь внутри рабочей папки принимается
+C:\Work\Проект	=(empty)
+C:\Work\Проект\	=(empty)
+c:\work\проект\a.txt	=a.txt
+C:/Work/Проект/dir/a.txt	=dir/a.txt
+C:\Work\Проект\..\secret.txt	!traversal
+C:\Work\Проект2\a.txt	!bad_colon
+C:\Work\Проектировка	!bad_colon
+
+# имена устройств Windows
+nul	!reserved_name
+NUL	!reserved_name
+nul.txt	!reserved_name
+dir/con	!reserved_name
+com1	!reserved_name
+COM9.log	!reserved_name
+lpt1.txt	!reserved_name
+aux.h	!reserved_name
+prn	!reserved_name
+conin$	!reserved_name
+nul .txt	!reserved_name
+com².txt	!reserved_name
+
+# точка или пробел в конце имени
+a.txt.	!bad_name
+a.txt%20	!bad_name
+dir./a.txt	!bad_name
+dir%20/a.txt	!bad_name
+...	!bad_name
+..%20/a	!bad_name
+
+# недопустимые знаки
+a*.txt	!bad_char
+a?.txt	!bad_char
+a"b.txt	!bad_char
+a<b.txt	!bad_char
+a>b.txt	!bad_char
+a%7Cb.txt	!bad_char
+a%09b.txt	!bad_char
+a%0Ab.txt	!bad_char
+a%7Fb.txt	!bad_char

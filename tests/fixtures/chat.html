@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Учебный чат</title>
+<style>
+  body { font: 14px sans-serif; margin: 0; display: flex; flex-direction: column; height: 100vh; }
+  #log { flex: 1; overflow: auto; padding: 8px; }
+  .msg { margin: 6px 0; padding: 6px 8px; border-radius: 6px; white-space: pre-wrap; }
+  .user { background: #e8f0ff; }
+  .ai { background: #f3f3f3; }
+  form { display: flex; gap: 6px; padding: 8px; border-top: 1px solid #ccc; }
+  #input { flex: 1; min-height: 40px; border: 1px solid #999; padding: 6px; white-space: pre-wrap; }
+  textarea#input { font: inherit; }
+</style>
+</head>
+<body>
+<div id="sponsor-slot">Учебный баннер</div>
+<div class="cookie-notice">Уведомление о cookie</div>
+<nav>Учебный чат · <button type="button" id="new-chat">Новый чат</button> <button type="button" aria-label="Attach file">📎</button></nav>
+<div id="log"></div>
+<form id="form">
+  <div id="input" contenteditable="true" role="textbox" aria-label="Сообщение"></div>
+  <button type="button" id="stop" aria-label="Stop generating" hidden>■</button>
+  <button type="button" id="send" aria-label="Send message"><svg width="12" height="12"></svg></button>
+</form>
+<footer>ИИ может ошибаться. Проверяйте важное.</footer>
+<script>
+// Учебная страница чата для тестов панели. Ведёт себя как типичный сайт: поле ввода,
+// кнопка отправки, сообщения пользователя и «ИИ», который печатает ответ по частям и
+// перерисовывает сообщение на каждом шаге.
+const params = new URLSearchParams(location.search);
+if (params.get('input') === 'textarea') {
+  const area = document.createElement('textarea');
+  area.id = 'input';
+  area.setAttribute('aria-label', 'Сообщение');
+  document.getElementById('input').replaceWith(area);
+}
+const log = document.getElementById('log');
+const input = document.getElementById('input');
+window.sentTexts = [];
+window.aiScript = []; // ответы «ИИ» по очереди: строка или функция (текст пользователя) => строка
+window.aiChunk = 40; // сколько знаков «ИИ» печатает за шаг
+window.aiDelay = 15; // пауза между шагами, мс
+window.enterSends = true;
+window.clickSends = true;
+window.aiBusy = false;
+
+const inputText = () => ('value' in input ? input.value : input.innerText);
+const clearInput = () => {
+  if ('value' in input) input.value = '';
+  else input.replaceChildren();
+};
+
+// Текст между ``` показывается как блок кода, разбитый на части, как при подсветке.
+function render(el, text) {
+  el.replaceChildren();
+  text.split('```').forEach((part, index) => {
+    if (index % 2 === 0) {
+      if (part.trim()) el.append(Object.assign(document.createElement('p'), { textContent: part.trim() }));
+      return;
+    }
+    const pre = document.createElement('pre');
+    const header = document.createElement('div');
+    header.append('json ', Object.assign(document.createElement('button'), { type: 'button', textContent: 'Copy code' }));
+    const code = document.createElement('code');
+    const body = part.replace(/^\w*\n/, '').replace(/\n$/, '');
+    for (let at = 0; at < body.length; at += 7) code.append(Object.assign(document.createElement('span'), { textContent: body.slice(at, at + 7) }));
+    pre.append(header, code);
+    el.append(pre);
+  });
+}
+
+function addMessage(kind, text) {
+  const el = document.createElement('div');
+  el.className = `msg ${kind}`;
+  if (kind === 'user') el.textContent = text;
+  else render(el, text);
+  log.append(el);
+  log.scrollTop = log.scrollHeight;
+  return el;
+}
+
+/** «ИИ» печатает сообщение по частям. */
+window.aiSay = (text) => new Promise((resolve) => {
+  const el = addMessage('ai', '');
+  let shown = 0;
+  window.aiBusy = true;
+  document.getElementById('stop').hidden = false;
+  const step = () => {
+    shown = Math.min(text.length, shown + window.aiChunk);
+    render(el, text.slice(0, shown));
+    if (shown < text.length) {
+      setTimeout(step, window.aiDelay);
+    } else {
+      window.aiBusy = false;
+      document.getElementById('stop').hidden = true;
+      resolve();
+    }
+  };
+  step();
+});
+
+/** Сообщение, которое уже было в разговоре (без печати по частям). */
+window.addHistory = (kind, text) => addMessage(kind, text);
+
+function submit() {
+  const text = inputText().replace(/\n$/, '');
+  if (!text.trim() || window.aiBusy) return;
+  window.sentTexts.push(text);
+  addMessage('user', text);
+  clearInput();
+  if (params.has('threaded') && !location.pathname.startsWith('/c/')) {
+    const tab = location.pathname.startsWith('/second') ? 'second' : 'root';
+    history.pushState({}, '', `/c/${tab}-${params.get('threaded')}${location.search}`);
+  }
+  const next = window.aiScript.shift();
+  if (next !== undefined) setTimeout(() => window.aiSay(typeof next === 'function' ? next(text) : next), 30);
+  else if (params.has('autoresponse')) setTimeout(() => window.aiSay(`Автоответ: ${text.slice(0, 120)}`), 30);
+}
+
+input.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault();
+    if (window.enterSends) submit();
+  }
+});
+document.getElementById('send').addEventListener('click', () => {
+  if (window.clickSends) submit();
+});
+document.getElementById('stop').addEventListener('click', () => {
+  window.stopClicked = true;
+});
+document.getElementById('new-chat').addEventListener('click', () => {
+  // Как на сайтах без перезагрузки страницы: меняется адрес и содержимое разговора.
+  history.pushState({}, '', `/c/${Date.now()}`);
+  log.replaceChildren();
+});
+</script>
+</body>
+</html>

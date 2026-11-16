@@ -1,0 +1,126 @@
+# Сценарий-договор: одни и те же запросы выполняют ядро на AutoHotkey (src/core.ahk) и его
+# модель на Node.js (tests/fake-host.mjs); ответы должны совпасть с ожиданием.
+# Строка: операция и аргументы через TAB, затем «=>», затем ожидаемый ответ: ok и значения либо err и код.
+# Значение «*» — любое; «~выражение» — регулярное выражение; %XX — знак с кодом; (empty) — пустая строка.
+# @confirm да|нет — ответ на следующий вопрос в окне Windows. Рабочая папка в начале пуста,
+# запуск программ выключен.
+
+# запись и чтение
+fs.write	a.txt	привет	=>	ok	12	0	utf-8
+fs.read	a.txt	=>	ok	utf-8	(empty)	привет
+fs.stat	a.txt	=>	ok	file	12	~^\d{14}$
+fs.stat	нет.txt	=>	ok	none	0	(empty)
+fs.stat	.	=>	ok	dir	0	*
+fs.write	a.txt	x	create	=>	err	exists
+fs.write	b.txt	раз%0Aдва%0A	create	=>	ok	16	0	utf-8
+fs.read	b.txt	=>	ok	utf-8	crlf	раз%0Aдва%0A
+fs.write	b.txt	три%0A	append	=>	ok	24	0	utf-8
+fs.read	b.txt	=>	ok	utf-8	crlf	раз%0Aдва%0Aтри%0A
+fs.write	b.txt	один%0A	overwrite	=>	ok	10	1	utf-8
+fs.write	unix.txt	a%0Ab%0A	create	auto	lf	=>	ok	4	0	utf-8
+fs.write	unix.txt	c%0A	append	=>	ok	6	0	utf-8
+fs.read	unix.txt	=>	ok	utf-8	lf	a%0Ab%0Ac%0A
+fs.write	bom.txt	я	create	utf-8-bom	=>	ok	5	0	utf-8-bom
+fs.write	bom.txt	яя	overwrite	=>	ok	7	1	utf-8-bom
+fs.read	bom.txt	=>	ok	utf-8-bom	(empty)	яя
+fs.write	wide.txt	ж	create	utf-16le	=>	ok	4	0	utf-16le
+fs.write	wide.txt	ж	append	=>	ok	6	0	utf-16le
+fs.read	wide.txt	=>	ok	utf-16le	(empty)	жж
+fs.write	deep/er/c.txt	1	=>	ok	1	0	utf-8
+fs.write	a.txt	x	replace	=>	err	bad_args
+fs.write	a.txt	x	overwrite	klingon	=>	err	bad_encoding
+fs.write	a.txt	x	overwrite	auto	mac	=>	err	bad_args
+fs.read	нет.txt	=>	err	not_found
+fs.read	deep	=>	err	not_file
+fs.write	deep	x	=>	err	not_file
+fs.read	.	=>	err	root_not_allowed
+
+# правила путей действуют в каждой операции
+fs.read	../a.txt	=>	err	traversal
+fs.write	..\a.txt	x	=>	err	traversal
+fs.delete	/a.txt	=>	err	absolute
+fs.stat	C:\Windows\win.ini	=>	err	bad_colon
+fs.mkdir	nul	=>	err	reserved_name
+fs.copy	a.txt	b.txt.	=>	err	bad_name
+fs.move	a*.txt	c.txt	=>	err	bad_char
+fs.list	a.txt:x	=>	err	bad_colon
+
+# папки и списки
+fs.mkdir	new/sub	=>	ok	1
+fs.mkdir	new/sub	=>	ok	0
+fs.mkdir	a.txt	=>	err	exists
+fs.list	new	=>	ok	0	1	~^d\t0\t\d{14}\tsub\n$
+fs.list	deep	1	=>	ok	0	2	~^d\t0\t\d{14}\ter\nf\t1\t\d{14}\ter/c\.txt\n$
+fs.list	deep	1	1	=>	ok	1	1	~^d\t0\t\d{14}\ter\n$
+fs.list	deep	1	50	ER	=>	ok	0	1	~^d\t0\t\d{14}\ter\n$
+fs.list	a.txt	=>	err	not_dir
+fs.list	нет	=>	err	not_found
+
+# копирование, перенос, удаление
+fs.copy	a.txt	copy/a2.txt	=>	ok	file	0
+fs.copy	a.txt	copy/a2.txt	=>	err	exists
+fs.copy	a.txt	copy/a2.txt	1	=>	ok	file	1
+fs.copy	deep	deep2	=>	ok	dir	0
+fs.read	deep2/er/c.txt	=>	ok	utf-8	(empty)	1
+fs.copy	нет.txt	x.txt	=>	err	not_found
+fs.copy	deep	deep/inner	=>	err	bad_target
+fs.move	copy/a2.txt	moved/a3.txt	=>	ok	file	0
+fs.stat	copy/a2.txt	=>	ok	none	0	(empty)
+fs.move	deep2	archive/deep2	=>	ok	dir	0
+fs.move	a.txt	a.txt	=>	err	same_path
+fs.move	a.txt	A.TXT	=>	err	same_path
+fs.move	deep	deep/inner	=>	err	bad_target
+fs.move	a.txt	moved/a3.txt	=>	err	exists
+fs.move	b.txt	moved/a3.txt	1	=>	ok	file	1
+fs.delete	moved/a3.txt	=>	ok	file
+fs.delete	archive	=>	ok	dir
+fs.delete	нет.txt	=>	err	not_found
+fs.delete	.	=>	err	root_not_allowed
+
+# хранилище панели
+store.get	settings	=>	ok	(empty)
+store.set	settings	{"режим":"ручной"}	=>	ok
+store.get	settings	=>	ok	{"режим":"ручной"}
+store.set	passwords	x	=>	err	bad_args
+store.get	../config	=>	err	bad_args
+store.append	journal	первая%0Aстрока	=>	ok
+store.append	journal	вторая	=>	ok
+store.get	journal	=>	ok	первая строка%0Aвторая%0A
+store.append	settings	x	=>	err	bad_args
+store.set	journal	x	=>	err	bad_args
+
+# запуск программ: выключен, пока пользователь не включит его в окне Windows
+hello	=>	ok	0.2.16	*	*	*	deny	*	0	*	0
+cfg.runPolicy	=>	ok	deny	0
+proc.run	echo 1	=>	err	run_disabled
+fs.write	tool.exe	MZ	=>	ok	2	0	utf-8
+shell.open	tool.exe	=>	err	run_disabled
+shell.open	a.txt	=>	ok	file
+shell.open	new	=>	ok	dir
+shell.open	нет.txt	=>	err	not_found
+cfg.runPolicy	always	=>	err	bad_args
+@confirm	нет
+cfg.runPolicy	ask	=>	err	denied
+cfg.runPolicy	=>	ok	deny	0
+@confirm	да
+cfg.runPolicy	ask	=>	ok	ask	0
+proc.run		=>	err	bad_args
+proc.run	echo 1%0Aecho 2	=>	err	bad_args
+proc.run	echo 1	скоро	=>	err	bad_args
+@confirm	нет
+proc.run	echo 1	=>	err	denied
+@confirm	нет
+shell.open	tool.exe	=>	err	denied
+@confirm	нет
+cfg.runPolicy	allow	=>	err	denied
+cfg.runPolicy	deny	=>	ok	deny	0
+# полное доверие: снимает окно Windows перед запуском (требует согласия при включении)
+cfg.fullTrust	=>	ok	0	0
+cfg.fullTrust	2	=>	err	bad_args
+proc.stop	=>	ok	0
+
+# неизвестное и неверное
+нет.такой	=>	err	unknown_op
+fs.read	=>	err	bad_args
+fs.read	a.txt	лишнее	=>	err	bad_args
+hello	лишнее	=>	err	bad_args

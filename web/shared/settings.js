@@ -1,0 +1,60 @@
+// Настройки панели. Испорченные или неизвестные значения заменяются значениями по умолчанию.
+export const DEFAULT_SETTINGS = Object.freeze({
+  mode: 'manual', // manual | semi | auto
+  lang: 'ru', // язык инструкции для ИИ: ru | en
+  profileId: 'chatgpt',
+  panelWidth: 35, // устаревшая настройка для миграции; фактическая ширина хранится в config.ini
+  uiScale: 100, // масштаб интерфейса, проценты
+  fontSize: 14, // базовый размер шрифта, пиксели
+  experimentalModes: false,
+  interactionMode: 'tasks', // tasks | dialogue
+  dialogueProfileA: 'chatgpt',
+  dialogueProfileB: 'claude',
+  dialoguePauseSeconds: 1,
+  dialogueIsCouncil: false, // режим Совета внутри диалога
+  dialogueMaxTurns: 20, // лимит ответов для обычного диалога (Совет использует councilReplies)
+  councilRepliesA: 1,
+  councilRepliesB: 1,
+  councilFullContext: true, // Совет: передавать полный контекст (тема + все реплики) каждый ход
+  autoClearOnProfileChange: true,
+  maxAutoTurns: 20, // сколько блоков подряд выполнять без участия пользователя
+  popups: 'window', // новые окна сайта: window | browser | same
+  introDone: false,
+});
+
+export function normalizeSettings(raw) {
+  const source = raw !== null && typeof raw === 'object' ? raw : {};
+  const number = (value, low, high, fallback) => (Number.isFinite(Number(value)) ? Math.min(high, Math.max(low, Math.round(Number(value)))) : fallback);
+  const experimentalModes = source.experimentalModes === true;
+  return {
+    mode: ['manual', 'semi', 'auto'].includes(source.mode) ? source.mode : DEFAULT_SETTINGS.mode,
+    lang: source.lang === 'en' ? 'en' : 'ru',
+    profileId: typeof source.profileId === 'string' && (source.profileId === '' || /^[a-z0-9-]{1,60}$/.test(source.profileId)) ? source.profileId : DEFAULT_SETTINGS.profileId,
+    panelWidth: number(source.panelWidth, 20, 60, DEFAULT_SETTINGS.panelWidth),
+    uiScale: number(source.uiScale, 80, 130, DEFAULT_SETTINGS.uiScale),
+    fontSize: number(source.fontSize, 12, 20, DEFAULT_SETTINGS.fontSize),
+    experimentalModes,
+    interactionMode: experimentalModes && ['tasks', 'dialogue'].includes(source.interactionMode) ? source.interactionMode : DEFAULT_SETTINGS.interactionMode,
+    dialogueIsCouncil: source.dialogueIsCouncil === true,
+    dialogueMaxTurns: number(source.dialogueMaxTurns, 1, 200, DEFAULT_SETTINGS.dialogueMaxTurns),
+    dialogueProfileA: typeof source.dialogueProfileA === 'string' && /^[a-z0-9-]{1,40}$/.test(source.dialogueProfileA) ? source.dialogueProfileA : DEFAULT_SETTINGS.dialogueProfileA,
+    dialogueProfileB: typeof source.dialogueProfileB === 'string' && /^[a-z0-9-]{1,40}$/.test(source.dialogueProfileB) ? source.dialogueProfileB : DEFAULT_SETTINGS.dialogueProfileB,
+    dialoguePauseSeconds: number(source.dialoguePauseSeconds, 1, 300, DEFAULT_SETTINGS.dialoguePauseSeconds),
+    councilRepliesA: number(source.councilRepliesA, 1, 10, DEFAULT_SETTINGS.councilRepliesA),
+    councilRepliesB: number(source.councilRepliesB, 1, 10, DEFAULT_SETTINGS.councilRepliesB),
+    councilFullContext: source.councilFullContext !== false,
+    autoClearOnProfileChange: source.autoClearOnProfileChange !== false,
+    maxAutoTurns: number(source.maxAutoTurns, 1, 200, DEFAULT_SETTINGS.maxAutoTurns),
+    popups: ['window', 'browser', 'same'].includes(source.popups) ? source.popups : DEFAULT_SETTINGS.popups,
+    introDone: source.introDone === true,
+  };
+}
+
+/** Текст из хранилища → настройки. */
+export function parseSettings(text) {
+  try {
+    return normalizeSettings(JSON.parse(text));
+  } catch {
+    return normalizeSettings(null);
+  }
+}
