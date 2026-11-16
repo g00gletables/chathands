@@ -54,10 +54,14 @@ export function normalizeProfile(raw, index = 0) {
   }
   const id = /^[a-z0-9-]{1,40}$/.test(raw.id ?? '') ? raw.id : `site-${index + 1}-${host.replace(/[^a-z0-9]+/gi, '-').toLowerCase().slice(0, 24)}`;
   const userAgent = text(raw.userAgent, 400);
+  const added = Number(raw.added);
   return {
     id,
     name: text(raw.name, 60) || host,
     url,
+    // Дата добавления в миллисекундах; 0 — встроенные подключения и записи, созданные раньше,
+    // чем появилось поле: в сортировке по дате они идут первыми, как в исходном порядке списка.
+    added: Number.isFinite(added) && added > 0 ? Math.min(Math.round(added), 8640000000000000) : 0,
     inputSel: text(raw.inputSel, 300),
     sendSel: text(raw.sendSel, 300),
     outputSel: text(raw.outputSel, 300),

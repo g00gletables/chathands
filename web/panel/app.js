@@ -115,10 +115,9 @@ export function startApp({ engine, root }) {
         select(Object.entries(RUN_POLICY).map(([id, item]) => [id, item.title]), policy, (value) => engine.setRunPolicy(value).then(() => {
           signatures.delete(els.mode);
           render();
-        }), { disabled: state.hello.elevated, dataset: { act: 'run-policy' } })),
-      h('div', { class: 'hint', text: state.hello.elevated ? 'ChatHands запущен с правами администратора — запуск программ отключён.' : RUN_POLICY[policy]?.hint ?? '' }),
-      policy === 'ask' ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: fullTrust, disabled: state.hello.elevated, dataset: { act: 'full-trust' }, onchange: (event) => engine.setFullTrust(event.target.checked).then(() => { signatures.delete(els.mode); render(); }) }), h('span', { text: 'Полное доверие' })) : null,
-      fullTrust ? h('div', { class: 'hint', text: 'Полное доверие включено: в режиме «Авто в папке» команды run выполняются без подтверждения — ни в панели, ни окном Windows. Программа работает с вашими правами и рабочей папкой не ограничена.' }) : null,
+        }), { dataset: { act: 'run-policy' } })),
+      h('div', { class: 'hint', text: state.hello.elevated ? 'ChatHands запущен с правами администратора: команды run выполняются только с включённым «Полным доверием» (галочка в настройках) — и тогда идут с правами администратора. Панель спрашивает за каждый запуск.' : RUN_POLICY[policy]?.hint ?? '' }),
+      fullTrust ? h('div', { class: 'hint', text: state.hello.elevated ? '«Полное доверие» включено (галочка в настройках): окно Windows перед запуском команды показываться не будет, панель спрашивает за каждый запуск — вы видите, что именно ИИ выполняет. Команды идут с правами администратора и рабочей папкой не ограничены.' : '«Полное доверие» включено (галочка в настройках): в режиме «Авто в папке» команды run выполняются без подтверждения — ни в панели, ни окном Windows. Программа работает с вашими правами и рабочей папкой не ограничена.' }) : null,
     ]);
   }
 
@@ -140,9 +139,12 @@ export function startApp({ engine, root }) {
     const conversation = state.conversation;
     const councilMode = state.settings.dialogueIsCouncil;
     els.dialogue.hidden = state.settings.interactionMode === 'tasks';
-    // Сохраняем прокрутку ленты чата перед перестройкой DOM.
+    // Сохраняем прокрутку и растянутую пользователем высоту ленты чата перед
+    // перестройкой DOM: лента пересоздаётся с каждым новым сообщением, а браузер
+    // держит обе вещи в состоянии конкретного элемента.
     const feed = els.dialogue.querySelector('.dialogue-feed');
     const savedScroll = feed ? feed.scrollTop : 0;
+    const savedHeight = feed ? feed.style.height : '';
     const wasAtBottom = feed ? feed.scrollTop + feed.clientHeight >= feed.scrollHeight - 20 : false;
     els.dialogue.style.setProperty('--chat-font-size', ui.chatFontSize + 'px');
     section(els.dialogue, [state.settings.interactionMode, state.settings.dialogueIsCouncil, state.settings.dialogueProfileA, state.settings.dialogueProfileB, state.settings.dialoguePauseSeconds, state.settings.dialogueMaxTurns, state.settings.councilRepliesA, state.settings.councilRepliesB, state.settings.councilFullContext, conversation.active, conversation.kind, conversation.turn, conversation.transcript.length, conversation.result, conversation.error, state.profiles.map((p) => [p.id, p.name, p.sendSel])], () => [
@@ -206,9 +208,11 @@ export function startApp({ engine, root }) {
           : 'Совет выполняет указанное число ответов каждого участника, затем модель 1 формулирует итоговую склонность. После первого обмена отправляется только последняя реплика с подписью автора — экономит контекст. Финальный ход председателя всегда использует полный контекст.'
         : 'Для каждого подключения укажите CSS-селектор ответа в настройках профиля. Первый ход: полный промпт с темой и ролями. Последующие ходы: только последняя реплика с подписью автора — модели воспринимают это как обычный чат. Модель 1 начинает, затем ответы чередуются.' }),
     ]);
-    // Восстанавливаем прокрутку: если был внизу — остаёмся внизу, иначе — на том же месте.
+    // Восстанавливаем прокрутку и растянутую высоту: если был внизу — остаёмся внизу,
+    // иначе — на том же месте; высота — та, которую задал пользователь перетаскиванием.
     const newFeed = els.dialogue.querySelector('.dialogue-feed');
     if (newFeed) {
+      if (savedHeight) newFeed.style.height = savedHeight;
       if (wasAtBottom) newFeed.scrollTop = newFeed.scrollHeight;
       else newFeed.scrollTop = savedScroll;
     }
@@ -217,7 +221,7 @@ export function startApp({ engine, root }) {
   function askCard() {
     const ask = state.ask;
     const entry = state.entries.find((item) => item.uid === ask.entryUid);
-    const info = describeAction(ask, { runPolicy: state.hello.runPolicy, fullTrust: state.hello.fullTrust });
+    const info = describeAction(ask, { runPolicy: state.hello.runPolicy, fullTrust: state.hello.fullTrust, elevated: state.hello.elevated });
     return h('div', { class: 'ask', dataset: { risk: ask.action.risk } },
       h('div', { class: 'ask-head', text: `Блок ${entry?.id || 'без номера'} просит разрешения` }),
       h('div', { class: 'ask-title', text: info.title }),
@@ -340,6 +344,10 @@ export function startApp({ engine, root }) {
         repaint();
       }, { class: 'ghost' }),
       state.profiles.length > 1 ? button('Удалить', 'profile-delete', () => engine.saveProfiles(state.profiles.filter((item) => item.id !== profile.id)).then(repaint), { class: 'danger-soft' }) : null);
+    // Сортировка списка подключений: по дате добавления (порядок создания) или по имени.
+    const sortedProfiles = (sort) => [...state.profiles].sort((a, b) => (sort === 'name'
+      ? a.name.localeCompare(b.name, 'ru')
+      : (a.added || 0) - (b.added || 0)));
 
     const editor = () => {
       const draft = ui.editing;
@@ -426,6 +434,16 @@ export function startApp({ engine, root }) {
         h('div', { class: 'hint', text: 'Функции пока тестируются. Выберите сценарий:' }),
         h('div', { class: 'row wrap' },
           button('Общение моделей', 'scenario-dialogue-setting', () => engine.updateSettings({ interactionMode: 'dialogue' }).then(repaint), { class: s.interactionMode === 'dialogue' ? 'pressed' : '' }))) : null,
+      h('div', { class: 'card-title', text: 'Запуск программ' }),
+      // Переключатель «Полного доверия» живёт в настройках, чтобы не выбиваться из общего
+      // интерфейса; карточка режима при изменении перерисуется сама (fullTrust в её сигнатуре).
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: state.hello.fullTrust, name: 'fullTrust', dataset: { act: 'full-trust' }, onchange: (event) => engine.setFullTrust(event.target.checked).then(() => {
+        repaint();
+        render();
+      }) }), h('span', { text: 'Полное доверие' })),
+      h('div', { class: 'hint', text: state.hello.elevated
+        ? 'Окно Windows перед запуском команды показываться не будет; панель при этом спрашивает за каждый запуск — вы видите, что именно ИИ выполняет. Команды идут с правами администратора и рабочей папкой не ограничены. Включение подтверждается окном Windows.'
+        : 'Команды run выполняются совсем без подтверждений — ни в панели, ни окном Windows. Это действует в режиме «Авто в папке» при правиле запуска «С подтверждением»; в «Ручном» и «Полуавто» панель по-прежнему спрашивает. Включение подтверждается окном Windows.' }),
       h('div', { class: 'card-title', text: 'Данные встроенного браузера' }),
       button('Очистить кэш и данные сайтов', 'clear-browser-data', () => {
         if (state.running || state.pending > 0 || state.ask) {
@@ -441,10 +459,13 @@ export function startApp({ engine, root }) {
       field('Язык инструкции для ИИ', select([['ru', 'русский'], ['en', 'английский']], s.lang, (value) => engine.updateSettings({ lang: value }), { name: 'lang' })),
       h('div', { class: 'card-title', text: 'Подключения' }),
       ui.editing ? editor() : [
-        state.profiles.map(profileRow),
+        h('div', { class: 'row' },
+          h('span', { text: 'Сортировка:' }),
+          select([['added', 'по дате добавления'], ['name', 'по имени']], s.profileSort, (value) => engine.updateSettings({ profileSort: value }).then(repaint), { name: 'profileSort' })),
+        sortedProfiles(s.profileSort).map(profileRow),
         h('div', { class: 'row wrap' },
           button('Добавить', 'profile-add', () => {
-            ui.editing = { id: '', name: '', url: 'https://', inputSel: '', sendSel: '', outputSel: '', hideSelectors: '', insert: 'cdp', send: 'enter', quietMs: 1500, maxChars: 12000, userAgent: '', isNew: true };
+            ui.editing = { id: '', name: '', url: 'https://', inputSel: '', sendSel: '', outputSel: '', hideSelectors: '', insert: 'cdp', send: 'enter', quietMs: 1500, maxChars: 12000, userAgent: '', added: Date.now(), isNew: true };
             repaint();
           }, { class: 'primary' }),
           button('Вернуть стандартный список', 'profile-reset', () => engine.resetProfiles().then(repaint), { class: 'warning' })),

@@ -300,7 +300,7 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
       // подтверждение всего блока не должно превращаться в разрешение на пачку операций.
       const verdict = state.hello.networkRoot && ['write', 'delete'].includes(action.risk)
         ? 'ask'
-        : decide(mode, { ...action, origin, hostAsks: state.hello.runPolicy === 'ask' && !state.hello.fullTrust }, grants);
+        : decide(mode, { ...action, origin, elevated: state.hello.elevated, hostAsks: state.hello.runPolicy === 'ask' && !state.hello.fullTrust }, grants);
       if (verdict === 'allow') return;
       const canAll = action.risk !== 'url' && !action.secret && !(state.hello.networkRoot && ['write', 'delete'].includes(action.risk));
       const choice = await new Promise((resolve) => {
@@ -648,7 +648,9 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
       && !(isCouncil && (state.settings.councilFullContext || isCouncilFinal));
 
     if (useSimplified && lastReply) {
-      return `${lastReply.name}:\n${lastReply.text.slice(0, 100000)}`;
+      // Напоминание про маркеры обязательно: без него модель со второго своего хода
+      // перестаёт оборачивать ответ, и парсинг остаётся без опоры.
+      return `${lastReply.name}:\n${lastReply.text.slice(0, 100000)}\n\nВАЖНО: первая строка ответа — @@REPLY, последняя — @@END. Между ними — твоя реплика. Ничего вне маркеров.`;
     }
 
     const fullTranscript = transcript.slice(-12).map((item) => `${item.name}:\n${item.text}`).join('\n\n');

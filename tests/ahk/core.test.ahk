@@ -844,15 +844,23 @@ TestRun() {
     T.Eq(box.Code('shell.open', 'tool.exe'), 'run_disabled', 'при выключенном запуске программа не открывается')
     T.Eq(box.Code('shell.open', 'нет.pdf'), 'not_found', 'несуществующий файл не открывается')
 
-    ; Права администратора: запуск отключён совсем.
-    glue.confirms.Push(true)
-    box.Call('cfg.runPolicy', 'allow')
+    ; Права администратора: команды run доступны только с полным доверием.
     core.isElevated := 1
-    T.Eq(box.Code('proc.run', 'echo 1'), 'run_disabled', 'с правами администратора запуск отключён')
-    T.Eq(box.Code('shell.open', 'tool.exe'), 'run_disabled', 'с правами администратора программы не открываются')
-    T.Eq(box.Code('cfg.runPolicy', 'ask'), 'run_disabled', 'с правами администратора запуск нельзя включить')
-    T.Eq(box.Call('cfg.runPolicy')[4], 1, 'панель узнаёт о правах администратора')
+    glue.confirms.Push(true)
+    T.Eq(box.Call('cfg.runPolicy', 'allow')[3], 'allow', 'с правами администратора правило запуска ослабить можно')
+    T.Eq(box.Code('proc.run', 'echo 1'), 'run_disabled', 'с правами администратора без полного доверия запуск отключён')
+    T.Eq(box.Code('shell.open', 'tool.exe'), 'run_disabled', 'с правами администратора без полного доверия программы не открываются')
     T.Eq(box.Code('shell.open', 'doc.pdf'), 'ok', 'документы открываются и с правами администратора')
+    T.Eq(box.Code('cfg.fullTrust', '1'), 'denied', 'полное доверие без согласия в окне Windows не включается')
+    glue.confirms.Push(true)
+    T.Eq(box.Call('cfg.fullTrust', '1')[3], '1', 'с правами администратора полное доверие включается')
+    T.Ok(InStr(glue.asked[glue.asked.Length], 'правами администратора'), 'вопрос о полном доверии предупреждает о правах администратора')
+    T.Eq(box.Code('proc.run', 'echo 1'), 'ok', 'с полным доверием команды run выполняются и с правами администратора')
+    T.Eq(box.Code('shell.open', 'tool.exe'), 'ok', 'с полным доверием программы открываются и с правами администратора')
+    T.Eq(box.Call('cfg.fullTrust', '0')[3], '0', 'выключение полного доверия вопросов не требует')
+    T.Eq(box.Code('proc.run', 'echo 1'), 'run_disabled', 'после выключения полного доверия запуск снова отключён')
+    T.Eq(box.Call('cfg.runPolicy', 'ask')[3], 'ask', 'с правами администратора правило запуска менять можно')
+    T.Eq(box.Call('cfg.runPolicy')[4], 1, 'панель узнаёт о правах администратора')
     core.isElevated := 0
     T.Ok(StrLen(HandsCore.ForDialog(Repeat('x', 5000))) < 1600 && !InStr(HandsCore.ForDialog('a`nb'), '`n'), 'текст для окна подтверждения укорочен и без управляющих знаков')
 

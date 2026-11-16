@@ -94,10 +94,13 @@ test('диалог: после первого обмена отправляет�
     // Ход 2 (Модель 2, Claude) — полный промпт с репликой 1.
     assert.match(t.chat.sentTexts[1], /Реплика 1/);
     assert.match(t.chat.sentTexts[1], /Модель 2/);
-    // Ход 3 (Модель 1 снова) — упрощённый: только последняя реплика с подписью.
-    assert.equal(t.chat.sentTexts[2], 'Claude:\nРеплика 2', 'ход 3 — только последняя реплика с подписью автора');
+    // Ход 3 (Модель 1 снова) — упрощённый: последняя реплика с подписью + напоминание про маркеры.
+    assert.ok(t.chat.sentTexts[2].startsWith('Claude:\nРеплика 2'), 'ход 3 — последняя реплика с подписью автора');
+    assert.doesNotMatch(t.chat.sentTexts[2], /Тема/, 'в упрощённом ходе темы и старых реплик нет');
+    assert.match(t.chat.sentTexts[2], /@@REPLY[\s\S]*@@END/, 'в упрощённом ходе есть напоминание про маркеры');
     // Ход 4 (Модель 2 снова) — упрощённый.
-    assert.equal(t.chat.sentTexts[3], 'ChatGPT:\nРеплика 3', 'ход 4 — только последняя реплика с подписью автора');
+    assert.ok(t.chat.sentTexts[3].startsWith('ChatGPT:\nРеплика 3'), 'ход 4 — последняя реплика с подписью автора');
+    assert.match(t.chat.sentTexts[3], /@@REPLY[\s\S]*@@END/, 'в упрощённом ходе есть напоминание про маркеры');
     t.engine.stopDialogue();
   } finally {
     t.cleanup();
@@ -455,6 +458,29 @@ test('полное доверие: в авто режиме run выполняе
     assert.equal(t.engine.state.ask, null, 'панель не спрашивает при полном доверии в авто');
     assert.equal(t.host.state.asked.length, 0, 'хост не показал окно Windows');
     assert.equal(results(t.chat.sentTexts[1])[0].steps[0].out, 'выполнено: echo trusted');
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('права администратора: панель спрашивает за каждый запуск, даже с полным доверием', async () => {
+  const t = await createRig({ mode: 'auto', policy: 'ask', fullTrust: true });
+  try {
+    t.engine.state.hello.elevated = true;
+    t.host.state.runHandler = (command) => ({ code: 0, out: `выполнено: ${command}` });
+    t.chat.userSends();
+    t.chat.blocks(block(1, [['run', 'echo admin']]));
+    t.chat.quiet();
+    await settle();
+    // Полное доверие при elevated снимает только окно Windows: панель спрашивает,
+    // чтобы пользователь видел, что именно ИИ запускает с правами администратора.
+    const ask = t.engine.state.ask;
+    assert.notEqual(ask, null, 'панель спрашивает о запуске с правами администратора');
+    assert.deepEqual([ask.action.cmd, ask.action.risk], ['run', 'exec']);
+    assert.equal(t.host.state.asked.length, 0, 'окна Windows нет — только согласие в панели');
+    t.engine.answer(ask.uid, 'approve');
+    await settle();
+    assert.equal(results(t.chat.sentTexts[1])[0].steps[0].out, 'выполнено: echo admin');
   } finally {
     t.cleanup();
   }

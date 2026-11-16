@@ -58,6 +58,20 @@ test('полное доверие: hostAsks=false, в авто — exec без �
   assert.equal(decide('manual', act('exec', { hostAsks: false })), 'ask');
 });
 
+test('права администратора: запуск — только после согласия в панели, даже с полным доверием', () => {
+  // Полное доверие при elevated снимает лишь окно Windows, поэтому hostAsks=false —
+  // но вопрос панели обязателен в любом режиме.
+  for (const preset of ['manual', 'semi', 'auto']) {
+    assert.equal(decide(preset, act('exec', { elevated: true, hostAsks: false })), 'ask', preset);
+    // Одобрение блока и «разрешить всё» вопрос о запуске не отменяют.
+    assert.equal(decide(preset, act('exec', { elevated: true, hostAsks: false }), { all: true }), 'ask', `${preset} + всё в блоке`);
+    assert.equal(decide(preset, act('exec', { elevated: true, hostAsks: false }), { block: true }), 'ask', `${preset} + выполнить блок`);
+  }
+  // Остальные действия при elevated ведут себя как обычно.
+  assert.equal(decide('auto', act('write', { elevated: true })), 'allow');
+  assert.equal(decide('auto', act('exec', { hostAsks: false })), 'allow', 'без прав администратора — как раньше');
+});
+
 test('секреты спрашиваются всегда, кроме просмотра списка', () => {
   for (const preset of Object.keys(PRESETS)) {
     for (const risk of ['read', 'write', 'delete', 'open']) {

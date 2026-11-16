@@ -17,6 +17,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   councilRepliesB: 1,
   councilFullContext: true, // Совет: передавать полный контекст (тема + все реплики) каждый ход
   autoClearOnProfileChange: true,
+  profileSort: 'added', // сортировка подключений в списке: added — по дате добавления, name — по имени
   maxAutoTurns: 20, // сколько блоков подряд выполнять без участия пользователя
   popups: 'window', // новые окна сайта: window | browser | same
   introDone: false,
@@ -44,6 +45,7 @@ export function normalizeSettings(raw) {
     councilRepliesB: number(source.councilRepliesB, 1, 10, DEFAULT_SETTINGS.councilRepliesB),
     councilFullContext: source.councilFullContext !== false,
     autoClearOnProfileChange: source.autoClearOnProfileChange !== false,
+    profileSort: source.profileSort === 'name' ? 'name' : 'added',
     maxAutoTurns: number(source.maxAutoTurns, 1, 200, DEFAULT_SETTINGS.maxAutoTurns),
     popups: ['window', 'browser', 'same'].includes(source.popups) ? source.popups : DEFAULT_SETTINGS.popups,
     introDone: source.introDone === true,

@@ -168,6 +168,25 @@ test('run: вывод, код завершения, превышение вре�
   }
 });
 
+test('run: при правах администратора команды доступны только с полным доверием', async () => {
+  const t = rig();
+  try {
+    t.host.state.runHandler = () => ({ code: 0, out: 'готово\n' });
+    t.host.state.elevated = true;
+    assert.equal((await t.run({ steps: [['run', 'ok']] })).steps[0].error, 'run_disabled');
+    t.host.state.fullTrust = true;
+    assert.equal((await t.run({ steps: [['run', 'ok']] })).steps[0].ok, true, 'с полным доверием команды выполняются с правами администратора');
+    t.host.state.fullTrust = false;
+    assert.equal((await t.run({ steps: [['run', 'ok']] })).steps[0].error, 'run_disabled');
+    // Правило запуска при elevated менять можно: панель спрашивает, но хост всё равно
+    // держит команды закрытыми, пока не включено полное доверие.
+    t.host.state.policy = 'ask';
+    assert.equal((await t.run({ steps: [['run', 'ok']] })).steps[0].error, 'run_disabled');
+  } finally {
+    t.cleanup();
+  }
+});
+
 test('open: документ, страница, программа, папка, ссылка', async () => {
   const t = rig({ policy: 'deny' });
   try {

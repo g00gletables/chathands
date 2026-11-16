@@ -312,6 +312,7 @@ let scanTimer = 0;
 let lastPartial = '';
 let outputBefore = '';
 let responseSent = false;
+const postedReplies = []; // хеши ответов, уже отправленных панели: один ответ не отдаётся дважды
 
 // Примета отправленного сообщения, по которой его можно узнать на странице: первые
 // несколько слов подряд (буквы и цифры сайт при показе не меняет, в отличие от разметки).
@@ -326,33 +327,16 @@ function makeAnchor(stripped) {
 }
 
 function selectedOutput() {
-  if (cfg.outputSel) {
-    try {
-      const nodes = document.querySelectorAll(cfg.outputSel);
-      const node = nodes[nodes.length - 1];
-      return node ? String(node.innerText || node.textContent || '').trim().slice(0, 100000) : '';
-    } catch {
-      return '';
-    }
+  // Текст последнего узла точного селектора ответа. Используется, только когда
+  // cfg.outputSel задан в профиле.
+  if (!cfg.outputSel) return '';
+  try {
+    const nodes = document.querySelectorAll(cfg.outputSel);
+    const node = nodes[nodes.length - 1];
+    return node ? String(node.innerText || node.textContent || '').trim().slice(0, 100000) : '';
+  } catch {
+    return '';
   }
-  // Без outputSel — весь текст страницы. Ответ потом выделяется как разница до и после.
-  return collectText().text.trim().slice(0, 200000);
-}
-
-// Выделяет ответ из разницы текста страницы до и после отправки сообщения.
-// Простой подход: находим общий префикс, берём хвост после него.
-// На чат-сайтах сообщения добавляются в конец, поэтому ответ — это «хвост» нового текста.
-function extractResponse(before, after) {
-  const b = String(before ?? '');
-  const a = String(after ?? '');
-  if (!a) return '';
-  if (!b) return a.trim().slice(0, 100000);
-  let i = 0;
-  const min = Math.min(b.length, a.length);
-  while (i < min && b.charCodeAt(i) === a.charCodeAt(i)) i += 1;
-  // Если общий префикс слишком короткий (страница сильно перестроилась) — берём весь текст.
-  const result = i > b.length * 0.5 ? a.slice(i).trim() : a.trim();
-  return result.slice(0, 100000);
 }
 
 function noteComposer() {
@@ -370,7 +354,7 @@ function noteComposer() {
     sentHref = pendingHref || location.href;
     anchor = makeAnchor(previousComposer);
     beforeSend = pendingBefore || new WeakSet(collectText().nodes);
-    outputBefore = selectedOutput();
+    outputBefore = cfg.outputSel ? selectedOutput() : '';
     responseSent = false;
     pendingBefore = null;
     post({ t: 'sent' });
@@ -445,21 +429,30 @@ function onQuiet() {
   quiet = true;
   post(lastPartial ? { t: 'quiet', partial: lastPartial } : { t: 'quiet' });
   if (sentAt && !responseSent) {
-    // Ответ ищем между маркерами @@REPLY и @@END в полном тексте страницы.
-    // Пример @@REPLY убран из промпта — ложных блоков нет.
-    // Берём последний найденный блок (самый свежий ответ).
-    const reply = scanReply(collectText().text);
-    if (reply) {
+    // Ответ — только то, что стоит между маркерами: ищем снизу вверх, последний
+    // '@@END' на странице, а перед ним ближайший '@@REPLY' (см. scanReply). Пара без
+    // закрытия (модель ещё печатает) и прошлая, уже отправленная реплика отсеиваются
+    // — тогда тишина просто ждёт дальше. Мусор со страницы вместо ответа не
+    // отправляется никогда.
+    const pageText = collectText().text;
+    const reply = scanReply(pageText);
+    const key = reply ? blockKey(reply) : '';
+    if (reply && !postedReplies.includes(key)) {
+      postedReplies.push(key);
+      if (postedReplies.length > 40) postedReplies.shift();
       responseSent = true;
       post({ t: 'response', text: reply });
       return;
     }
-    // Запасной вариант: outputSel или разница текста (если маркеров нет).
-    const output = selectedOutput();
-    if (output && output !== outputBefore) {
-      responseSent = true;
-      const text = cfg.outputSel ? output : extractResponse(outputBefore, output);
-      post({ t: 'response', text });
+    // Точный селектор ответа из профиля — если задан и текст узла изменился с момента
+    // отправки. Начатый (незакрытый) '@@REPLY' значит, что узел ещё содержит
+    // недописанный ответ, — ждём.
+    if (cfg.outputSel && !hasOpenReply(pageText)) {
+      const output = selectedOutput();
+      if (output && output !== outputBefore) {
+        responseSent = true;
+        post({ t: 'response', text: output });
+      }
     }
   }
 }
@@ -480,22 +473,78 @@ function anchorReady() {
   }
 }
 
-// Ищет текст между маркерами @@REPLY и @@END. Берёт последний (самый свежий) блок.
-function scanReply(text) {
-  const replies = [];
-  let pos = 0;
-  while (pos < text.length) {
-    const start = text.indexOf('@@REPLY', pos);
-    if (start < 0) break;
-    let lineEnd = text.indexOf('\n', start);
-    if (lineEnd < 0) break;
-    const end = text.indexOf('@@END', lineEnd);
-    if (end < 0) break;
-    const reply = text.slice(lineEnd + 1, end).trim();
-    if (reply) replies.push(reply);
-    pos = end + 5;
+// Позиция последнего вхождения маркера до предела, стоящего в начале строки
+// (перед ним — только пробелы и оформление вроде ** или >). Для маркера начала
+// реплики (tail = true) текст после маркера в той же строке разрешён — это начало
+// реплики («@@REPLY Привет»); для закрывающего маркера после него — только пробелы
+// и оформление. Маркеры посреди строки (наша строка-инструкция «… — @@REPLY,
+// последняя — @@END. …») так не выглядят и потому автоматически пропускаются.
+// -1 — не найдено.
+function lastMarkerLine(text, marker, limit, tail) {
+  for (;;) {
+    const at = text.lastIndexOf(marker, limit - 1);
+    if (at < 0) return -1;
+    const lineStart = text.lastIndexOf('\n', at) + 1;
+    const lineEndAt = text.indexOf('\n', at);
+    const line = text.slice(lineStart, lineEndAt < 0 ? text.length : lineEndAt);
+    if (/^[ \t>*_`~#-]*$/.test(line.slice(0, at - lineStart))
+      && (tail || /^[ \t>*_`~#-]*$/.test(line.slice(at - lineStart + marker.length)))) return at;
+    limit = at;
   }
-  return replies.length ? replies[replies.length - 1].slice(0, 100000) : '';
+}
+
+// Ответ — текст между маркерами, ищем снизу вверх: последний '@@END' на своей строке,
+// а перед ним ближайший '@@REPLY' в начале строки. Всё между ними — реплика, сами
+// маркеры не входят. Никаких зон и идентификации сообщений не нужно: строка-инструкция
+// лежит выше последней пары и на своих строках маркеров не имеет, поэтому в интервал
+// не попадает; прошлая реплика тоже «ниже» её не оказывается — она выше и отсеивается
+// фильтром повторов в onQuiet. Пока модель печатает, закрывающего '@@END' после её
+// '@@REPLY' ещё нет, и функция возвращает прошлую (уже отправленную) пару или пусто —
+// то есть «ждать». Текст после маркера в той же строке — начало реплики: модели часто
+// пишут «@@REPLY Привет».
+function scanReply(text) {
+  let probe = text.length;
+  for (;;) {
+    const endAt = lastMarkerLine(text, '@@END', probe, false);
+    if (endAt < 0) return '';
+    const at = lastMarkerLine(text, '@@REPLY', endAt, true);
+    if (at < 0) return '';
+    const lineStart = text.lastIndexOf('\n', at) + 1;
+    const lineEndAt = text.indexOf('\n', at);
+    const line = text.slice(lineStart, lineEndAt < 0 ? text.length : lineEndAt);
+    if (line.includes('@@END')) { probe = at; continue; } // оба маркера в одной строке
+    const head = line.slice(at - lineStart + 7).replace(/[ \t>*_`~#-]+$/, '');
+    const endLineStart = text.lastIndexOf('\n', endAt) + 1;
+    const body = (head ? `${head}\n` : '') + text.slice(lineEndAt < 0 ? text.length : lineEndAt + 1, endLineStart);
+    return body.trim().slice(0, 100000);
+  }
+}
+
+// Есть ли начатый, но не закрытый ответ: последняя строка-начало '@@REPLY', после
+// которой нет '@@END' на отдельной строке. Модель ещё печатает — тишина не готовый
+// ответ, и текст селектора ответов отправлять нельзя (узел содержит недописанное).
+function hasOpenReply(text) {
+  let probe = text.length;
+  for (;;) {
+    const at = text.lastIndexOf('@@REPLY', probe - 1);
+    if (at < 0) return false;
+    probe = at;
+    const lineStart = text.lastIndexOf('\n', at) + 1;
+    const lineEndAt = text.indexOf('\n', at);
+    const line = text.slice(lineStart, lineEndAt < 0 ? text.length : lineEndAt);
+    if (line.includes('@@END')) continue; // строка-инструкция, не начало реплики
+    if (!/^[ \t>*_`~#-]*$/.test(line.slice(0, at - lineStart))) continue; // не в начале строки
+    let p2 = lineEndAt < 0 ? text.length : lineEndAt + 1;
+    for (;;) {
+      const found = text.indexOf('@@END', p2);
+      if (found < 0) return true; // закрытия нет — реплика ещё печатается
+      const ls = text.lastIndexOf('\n', found) + 1;
+      const le = text.indexOf('\n', found);
+      const endLine = text.slice(ls, le < 0 ? text.length : le);
+      if (/^[ \t>*_`~#-]*@@END[ \t>*_`~#-]*$/.test(endLine)) return false; // пара закрыта
+      p2 = found + 5;
+    }
+  }
 }
 
 function onActivity() {

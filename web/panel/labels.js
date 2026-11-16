@@ -43,7 +43,8 @@ const ACTIONS = Object.freeze({
 
 /** Вопрос пользователю о действии: заголовок, предмет и пояснение.
  *  ctx.runPolicy — состояние запуска программ на хосте ('deny' | 'ask' | 'allow').
- *  ctx.fullTrust — включено ли полное доверие (тогда окно Windows не показывается). */
+ *  ctx.fullTrust — включено ли полное доверие (тогда окно Windows не показывается).
+ *  ctx.elevated — ChatHands запущен с правами администратора (панель спрашивает за каждый запуск). */
 export function describeAction(ask, ctx = {}) {
   const { action, origin } = ask;
   let title = ACTIONS[action.cmd] ?? action.cmd;
@@ -55,8 +56,9 @@ export function describeAction(ask, ctx = {}) {
   if (action.secret) notes.push('Путь похож на место, где хранят пароли и ключи.');
   if (action.risk === 'url' && !action.paths.length) notes.push('Адрес уйдёт в браузер как есть: в нём могут быть данные, которые ИИ прочитал.');
   if (action.risk === 'exec' && action.cmd === 'run') {
-    notes.push('Программа работает с вашими правами и рабочей папкой не ограничена.');
+    notes.push(ctx.elevated ? 'Программа запустится с правами администратора и рабочей папкой не ограничена.' : 'Программа работает с вашими правами и рабочей папкой не ограничена.');
     if (ctx.runPolicy === 'ask' && !ctx.fullTrust) notes.push('После вашего согласия хост покажет окно Windows с текстом команды — это второе подтверждение, его требует система безопасности.');
+    else if (ctx.elevated) notes.push('Окно Windows не показывается (действует «Полное доверие»): после согласия в панели команда запускается сразу.');
   }
   if (origin === 'js') notes.push('Это действие совершает код шага js.');
   return { title, subject, notes };

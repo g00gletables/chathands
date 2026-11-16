@@ -30,7 +30,7 @@ test('настройки: неизвестное и испорченное за�
   assert.deepEqual(normalizeSettings(null), { ...DEFAULT_SETTINGS });
   assert.deepEqual(parseSettings('{не json'), { ...DEFAULT_SETTINGS });
   const s = normalizeSettings({ mode: 'turbo', lang: 'en', panelWidth: 5000, maxAutoTurns: 0, popups: 'x', autoSend: false, introDone: true, profileId: '../x', extra: 1 });
-  assert.deepEqual(s, { mode: 'manual', lang: 'en', profileId: 'chatgpt', panelWidth: 60, uiScale: 100, fontSize: 14, experimentalModes: false, interactionMode: 'tasks', dialogueIsCouncil: false, dialogueMaxTurns: 20, dialogueProfileA: 'chatgpt', dialogueProfileB: 'claude', dialoguePauseSeconds: 1, councilRepliesA: 1, councilRepliesB: 1, councilFullContext: true, autoClearOnProfileChange: true, maxAutoTurns: 1, popups: 'window', introDone: true });
+  assert.deepEqual(s, { mode: 'manual', lang: 'en', profileId: 'chatgpt', panelWidth: 60, uiScale: 100, fontSize: 14, experimentalModes: false, interactionMode: 'tasks', dialogueIsCouncil: false, dialogueMaxTurns: 20, dialogueProfileA: 'chatgpt', dialogueProfileB: 'claude', dialoguePauseSeconds: 1, councilRepliesA: 1, councilRepliesB: 1, councilFullContext: true, autoClearOnProfileChange: true, profileSort: 'added', maxAutoTurns: 1, popups: 'window', introDone: true });
   assert.deepEqual([normalizeSettings({ uiScale: 1, fontSize: 99 }).uiScale, normalizeSettings({ uiScale: 1, fontSize: 99 }).fontSize], [80, 20]);
   assert.equal(normalizeSettings({ profileId: '' }).profileId, '', 'пустой profileId допускается');
   assert.equal(normalizeSettings({ profileId: 'bad/id' }).profileId, DEFAULT_SETTINGS.profileId, 'недопустимый profileId заменяется');

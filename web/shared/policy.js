@@ -65,12 +65,14 @@ export function needsBlockApproval(preset) {
 /**
  * Решение о действии.
  * @param {string} preset manual | semi | auto
- * @param {{risk:string, secret?:boolean, origin?:'step'|'js', hostAsks?:boolean}} action
+ * @param {{risk:string, secret?:boolean, origin?:'step'|'js', hostAsks?:boolean, elevated?:boolean}} action
  *   origin: step — шаг блока, который пользователь видит в списке; js — действие кода шага js.
  *   hostAsks — хост покажет окно Windows перед запуском программы (runPolicy === 'ask').
  *             В этом случае панель спрашивает ПЕРВОЙ: пользователь видит команду и контекст в карточке,
  *             и только после его согласия хост показывает своё модальное окно (второе подтверждение,
  *             требуемое разделом Б-7 TZ: окно Windows страница подделать или нажать не может).
+ *   elevated — ChatHands запущен с правами администратора: каждый запуск — только после
+ *             отдельного согласия в панели, даже с полным доверием (оно снимает лишь окно Windows).
  * @param {{block?:boolean, all?:boolean}} [grants]
  *   block — пользователь нажал «Выполнить» на этом блоке; all — ответил «разрешить всё в этом блоке».
  * @returns {'allow'|'ask'}
@@ -81,6 +83,10 @@ export function decide(preset, action, grants = {}) {
   const fromJs = action.origin === 'js';
   // Секреты: всё, кроме просмотра списка, спрашивается всегда.
   if (action.secret && risk !== 'look') return 'ask';
+  // Права администратора: запуск — только после отдельного согласия в панели, даже с
+  // полным доверием и даже если блок уже одобрен: пользователь должен видеть, что именно
+  // ИИ выполняет с повышенными правами. Полное доверие при этом снимает лишь окно Windows.
+  if (action.elevated && risk === 'exec') return 'ask';
   // Ссылка наружу: только если пользователь одобрил блок, где она видна отдельным шагом.
   if (risk === 'url') return grants.block && !fromJs ? 'allow' : 'ask';
   if (grants.all) return 'allow';

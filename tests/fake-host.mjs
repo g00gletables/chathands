@@ -174,9 +174,9 @@ export function createFakeHost(options = {}) {
     return raw.length ? decodeBytes(raw) : { text: '', enc: 'utf-8' };
   };
   const checkRun = () => {
-    if (state.elevated) throw new HandsError('run_disabled', 'ChatHands запущен с правами администратора — запуск программ в таком режиме отключён');
     if (state.policy === 'deny') throw new HandsError('run_disabled', 'запуск программ выключен. Пользователь может включить его в настройках ChatHands');
     if (!state.root) throw new HandsError('no_workspace', 'рабочая папка не выбрана');
+    if (state.elevated && !state.fullTrust) throw new HandsError('run_disabled', 'ChatHands запущен с правами администратора — команды run доступны только с включённым «Полным доверием»');
   };
   const requireRun = (question) => {
     checkRun();
@@ -208,7 +208,7 @@ export function createFakeHost(options = {}) {
   }
 
   const core = {
-    hello: () => ['0.2.16', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
+    hello: () => ['0.2.29', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
     'ws.choose'() {
       if (!state.pick) throw new HandsError('cancelled', 'папка не выбрана');
       if (!/^[a-z]:\\[^\\]/i.test(state.pick) || /^[a-z]:\\(windows|program files|users)(\\|$)/i.test(state.pick)) throw new HandsError('bad_root', 'системная папка рабочей папкой быть не может');

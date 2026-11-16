@@ -1,0 +1,100 @@
+// Парсинг ответа модели в «Общении моделей»: реальные функции из собранного бандла.
+// Агент работает на странице (нужен браузер), но эти функции чистые — их можно
+// проверить в Node, извлекая из agent.bundle.js. Это страхует от регрессии: бандл
+// проверяется тем же кодом, что исполняется на странице чата.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const bundle = readFileSync(join(ROOT, 'web', 'agent', 'agent.bundle.js'), 'utf8');
+
+/** Извлекает исходник `function name(…) { … }` из бандла простым подсчётом скобок.
+ * Трекинг строк и кавычек здесь не нужен и даже вреден: в regex-классах вида
+ * `[ \t>*_`~#-]` стоят кавычки и бэктики, а в строках-шаблонах скобки всегда
+ * сбалансированы (`${…}`). Извлечённый текст проверяется компиляцией: если скобки
+ * сошлись раньше конца функции, в область попадут и соседние — они не мешают. */
+function extractFn(name) {
+  const at = bundle.indexOf(`function ${name}(`);
+  assert.ok(at >= 0, `в бандле нет функции ${name}`);
+  let depth = 0;
+  let end = -1;
+  for (let i = bundle.indexOf('{', at); i < bundle.length; i += 1) {
+    if (bundle[i] === '{') depth += 1;
+    else if (bundle[i] === '}') {
+      depth -= 1;
+      if (depth === 0) { end = i + 1; break; }
+    }
+  }
+  assert.ok(end > 0, `у функции ${name} не найден конец`);
+  const source = bundle.slice(at, end);
+  new Function(`${source}; return ${name};`)(); // синтаксис извлечённого должен быть корректен
+  return source;
+}
+
+const names = ['hashText', 'blockKey', 'lastMarkerLine', 'scanReply', 'hasOpenReply'];
+const fn = new Function(
+  `${names.map(extractFn).join('\n')}; return { ${names.join(', ')} };`,
+)();
+const { scanReply, blockKey, hasOpenReply } = fn;
+
+const promptFull = [
+  'ChatHands ведёт между тобой и второй моделью последовательный диалог. Это обычное сообщение, не команда для компьютера.',
+  'Тема: Нужен ли ИИ доступ к компьютеру',
+  'Сейчас говорит Модель 1 (ChatGPT). Ты — Модель 1. Начни содержательный диалог по теме.',
+  'ВАЖНО: первая строка ответа — @@REPLY, последняя — @@END. Между ними — твоя реплика. Ничего вне маркеров.',
+  'Не описывай автоматизацию и не выводи блоки команд ChatHands.',
+].join('\n\n');
+const reply1 = 'Реплика модели 1: доступ нужен, но с подтверждением опасных действий.';
+const marker = (text) => `@@REPLY\n${text}\n@@END`;
+
+test('маркер в строке инструкции не принимается за ответ', () => {
+  assert.equal(scanReply(`${promptFull}\n\n${marker(reply1)}`), reply1);
+});
+
+test('маркеры ищутся снизу: последняя пара на странице', () => {
+  const page = `${promptFull}\n\n${marker(reply1)}\n\n${marker('Реплика 2')}`;
+  assert.equal(scanReply(page), 'Реплика 2');
+});
+
+test('текст в одной строке с маркером — начало реплики', () => {
+  assert.equal(scanReply('Текст\n@@REPLY Привет, это ответ.\n@@END'), 'Привет, это ответ.');
+  assert.equal(hasOpenReply('Текст\n@@REPLY Привет, это ответ.'), true, 'без @@END пара открыта');
+});
+
+test('оформленные маркеры (** @@REPLY **, > @@REPLY) тоже признаются', () => {
+  assert.equal(scanReply('Текст\n**@@REPLY**\nОтвет\n**@@END**\nЕщё текст'), 'Ответ');
+  assert.equal(scanReply('Текст\n> @@REPLY\nОтвет\n> @@END'), 'Ответ');
+});
+
+test('без завершённой пары ответа нет, но пара считается открытой', () => {
+  const text = `${promptFull}\n\n@@REPLY\nпечатается…`;
+  assert.equal(scanReply(text), '');
+  assert.equal(hasOpenReply(text), true);
+  assert.equal(hasOpenReply(`${text}\n@@END`), false);
+  assert.equal(hasOpenReply('обычный текст без маркеров'), false);
+  assert.equal(scanReply('обычный текст без маркеров'), '');
+});
+
+test('пока модель думает, снизу видна прошлая (уже отправленная) пара', () => {
+  const page = `${promptFull}\n\n${marker(reply1)}\n\nПродолжай диалог. ВАЖНО: первая строка ответа — @@REPLY, последняя — @@END.`;
+  assert.equal(scanReply(page), reply1, 'снизу — прошлая пара; повтор отсекает postedReplies в onQuiet');
+  assert.equal(hasOpenReply(page), false);
+});
+
+test('упомянутый @@END посреди тела ответа не обрывает реплику', () => {
+  const page = `${promptFull}\n\n@@REPLY\nНачало реплики.\nНапоминание: последняя строка — @@END.\nКонец реплики.\n@@END`;
+  assert.equal(scanReply(page), 'Начало реплики.\nНапоминание: последняя строка — @@END.\nКонец реплики.');
+});
+
+test('процитированная строка инструкции не мешает найти настоящую пару', () => {
+  const page = `${promptFull}\n\nПрошлый ход выглядел так: «ВАЖНО: первая строка ответа — @@REPLY, последняя — @@END.»\n\n${marker('Реплика 3')}`;
+  assert.equal(scanReply(page), 'Реплика 3');
+});
+
+test('у разных ответов разные blockKey — фильтр повторов в onQuiet различает их', () => {
+  assert.notEqual(blockKey(reply1), blockKey('Реплика модели 1: доступ нужен, но с ограничениями.'));
+  assert.equal(blockKey(`  ${reply1}  `), blockKey(reply1), 'пробелы по краям не меняют ключ');
+});
