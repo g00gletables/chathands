@@ -17,6 +17,8 @@ test('подключения: встроенный список и привед�
   assert.equal(custom.maxChars, undefined, 'предел длины результата больше не настройка подключения');
   assert.equal(custom.userAgent, undefined, 'строка User-Agent больше не настройка подключения');
   assert.match(custom.id, /^site-1-chat-example-org$/);
+  // LMArena переехал: lmarena.ai отвечает редиректом 301 на arena.ai (проверено curl).
+  assert.equal(BUILTIN_PROFILES.find((p) => p.id === 'lmarena')?.url, 'https://arena.ai/');
   for (const bad of [null, {}, { url: 'ftp://x' }, { url: 'javascript:alert(1)' }, { url: 'https://a b' }, { url: 'https://' }]) assert.equal(normalizeProfile(bad), null);
 });
 

@@ -12,7 +12,8 @@ export const BUILTIN_PROFILES = Object.freeze([
   ['mistral', 'Le Chat (Mistral)', 'https://chat.mistral.ai/'],
   ['copilot', 'Copilot', 'https://copilot.microsoft.com/'],
   ['perplexity', 'Perplexity', 'https://www.perplexity.ai/'],
-  ['lmarena', 'LMArena', 'https://lmarena.ai/'],
+  // LMArena переехал на arena.ai: старый адрес lmarena.ai отвечает редиректом 301.
+  ['lmarena', 'LMArena', 'https://arena.ai/'],
   ['alice', 'Алиса', 'https://alice.yandex.ru/'],
   ['z', 'Z', 'https://chat.z.ai/'],
 ].map(([id, name, url]) => Object.freeze({ id, name, url })));

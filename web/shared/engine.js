@@ -14,7 +14,7 @@ import { formatResult, formatFailure } from './result.js';
 import { createChatLink } from './chatlink.js';
 import { createMemory } from './memory.js';
 import { normalizeSettings, parseSettings } from './settings.js';
-import { normalizeProfiles, defaultProfiles, isChatUrl } from './profiles.js';
+import { normalizeProfiles, defaultProfiles, isChatUrl, PROFILE_DEFAULTS } from './profiles.js';
 import { buildStartPrompt, buildReminderPrompt, buildPartialPrompt } from './prompt.js';
 
 /** Сколько действует состояние «ждём ответа ИИ» после отправки сообщения. */
@@ -42,7 +42,13 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     // Якоря, выбранные кликом на сессию (id подключения → селектор). В файл не пишутся:
     // за сессию сайт вряд ли изменится, а устаревший сохранённый селектор у простого
     // пользователя чинить трудно — новый выбор просто перекрывает его до конца сессии.
+    // Пустой ключ — якорь быстрой проверки: страница открыта вставкой адреса, подключение
+    // не выбрано (доставка читает effectiveAnchor('')).
     sessionAnchors: {},
+    // Скрываемые элементы быстрой проверки: выбраны на странице, открытой вставкой адреса
+    // без выбранного подключения. Действуют до конца сессии панели (и переживают
+    // перезагрузку страницы — cfg доезжает по hello), в файл не пишутся.
+    sessionHides: [],
     // Результат пикера для редактора подключения (кнопка «Выбрать кликом» в настройках):
     // панель переносит его в поле черновика, сохранение — за кнопкой «Сохранить».
     pickerResult: null,
@@ -171,11 +177,37 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
 
   function configureAgent() {
     const current = profile();
-    if (!current) return;
+    // Скрытие: сессионный список быстрой проверки плюс список выбранного подключения
+    // (после выбора подключения сессионный список очищается — там обычно пусто).
+    const hideSelectors = combinedHideSelectors();
+    // Якорь: сессионный выбор перекрывает запомненный; для быстрой проверки —
+    // сессия с пустым ключом (эффективен, только пока подключение не выбрано).
+    const anchorSel = effectiveAnchor(state.settings.profileId);
+    if (!current) {
+      // Быстрая проверка: страница открыта вставкой адреса, подключение не выбрано.
+      // Пустые селекторы = встроенное поведение сценария страницы (автопоиск поля,
+      // кнопки и ответов), но сессионные скрытия и якорь доезжают до страницы.
+      host.call('chat.post', JSON.stringify({ t: 'cfg', quietMs: PROFILE_DEFAULTS.quietMs, inputSel: '', sendSel: '', anchorSel, outputSel: '', hideSelectors, endMark: replyToken ? `@@END(${replyToken})` : '', endMarkRequired: Boolean(replyToken) })).catch(() => {});
+      return;
+    }
     // Маркер конца ответа один для всех режимов: с инструкцией — персональный с кодом
     // (тогда без него ответ не считается готовым), без неё — общий @@END (только
     // ускоритель: модель, которой его не заказывали, вправе его не писать).
-    host.call('chat.post', JSON.stringify({ t: 'cfg', quietMs: current.quietMs, inputSel: current.inputSel, sendSel: current.sendSel, anchorSel: effectiveAnchor(current.id), outputSel: current.outputSel, hideSelectors: current.hideSelectors, endMark: replyToken ? `@@END(${replyToken})` : '@@END', endMarkRequired: Boolean(replyToken) })).catch(() => {});
+    host.call('chat.post', JSON.stringify({ t: 'cfg', quietMs: current.quietMs, inputSel: current.inputSel, sendSel: current.sendSel, anchorSel, outputSel: current.outputSel, hideSelectors, endMark: replyToken ? `@@END(${replyToken})` : '@@END', endMarkRequired: Boolean(replyToken) })).catch(() => {});
+  }
+
+  /** Полный список скрываемых элементов для страницы: сессионный (быстрая проверка) плюс
+   *  подключение. Повторы убираются: один и тот же селектор из двух источников скрывается один раз. */
+  function combinedHideSelectors() {
+    const list = [];
+    for (const item of state.sessionHides) {
+      if (item && !list.includes(item)) list.push(item);
+    }
+    const current = profile();
+    if (current) for (const item of current.hideSelectors.split(',').map((s) => s.trim())) {
+      if (item && !list.includes(item)) list.push(item);
+    }
+    return list.join(', ');
   }
 
   /** Сообщение страницы чата. Страница недоверенная: каждое поле проверяется. */
@@ -254,6 +286,9 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
         }
         break;
       case 'picker-result':
+        // Результат без начатого выбора — просроченный: выбор уже отменили (Esc в панели)
+        // или завершили, а страница не успела получить pickStop. Не обрабатываем.
+        if (!pickerField) break;
         if (typeof message.field === 'string' && typeof message.selector === 'string') {
           handlePickerResult(message.field, message.selector);
         }
@@ -814,7 +849,10 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
 
   /** Кнопки сообщений для ИИ: start — инструкция, reminder — напоминание, partial — «блок оборван». */
   function sendPrompt(kind) {
-    if (!profile()) { notice('warn', 'Сначала выберите подключение к ИИ.'); return Promise.resolve(false); }
+    // Быстрая проверка легальна: инструкция уходит на любую открытую страницу чата,
+    // даже без выбранного подключения (страница открыта вставкой адреса). Предупреждение
+    // — только когда нет ни подключения, ни открытой страницы: доставлять некуда.
+    if (!profile() && !state.chat.agent) { notice('warn', 'Выберите подключение к ИИ или откройте адрес страницы чата (кнопка «Адрес»).'); return Promise.resolve(false); }
     autoTurns = 0;
     hold = false;
     state.hold = false;
@@ -1166,6 +1204,13 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     if (state.settings.panelWidth !== before.panelWidth) host.call('app.layout', String(state.settings.panelWidth)).catch(() => {});
     if (state.settings.popups !== before.popups) host.call('app.popups', state.settings.popups).catch(() => {});
     if (state.settings.profileId !== before.profileId) {
+      // Выбрано настоящее подключение — сессия быстрой проверки закончилась: её скрытия
+      // и якорь с пустым ключом относятся к странице, открытой вставкой адреса.
+      if (state.settings.profileId) {
+        state.sessionHides = [];
+        const { '': quickAnchor, ...anchors } = state.sessionAnchors;
+        state.sessionAnchors = anchors;
+      }
       if (state.settings.autoClearOnProfileChange) clearEntries();
       openChat();
     }
@@ -1317,14 +1362,20 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     const mode = options.mode === 'editor' ? 'editor' : 'session';
     const remember = options.remember === true;
     const field = options.field === 'hideSelectors' ? 'hideSelectors' : 'anchorSel';
-    if (!state.chat.agent) { notice('warn', 'Сначала откройте страницу чата выбранной модели.'); return; }
+    if (!state.chat.agent) { notice('warn', 'Сначала откройте страницу чата: выберите подключение или вставьте адрес (кнопка «Адрес»).'); return; }
     if (state.conversation.active) { notice('warn', 'Остановите диалог перед выбором элемента.'); return; }
-    if (pickerField) { notice('warn', 'Уже идёт выбор. Нажмите Esc на странице чата для отмены.'); return; }
+    if (pickerField) { notice('warn', 'Уже идёт выбор. Нажмите Esc — в панели или на странице чата — для отмены.'); return; }
     // В редакторе якорь должен выбираться на странице того сайта, что в черновике: селектор
-    // с чужого сайта в сохранённом подключении не сработает.
+    // с чужого сайта в сохранённом подключении не сработает. Исключение — подключение,
+    // которое сейчас открыто: его страница могла переехать редиректом (lmarena.ai отвечает
+    // 301 на arena.ai), и проверка origin запретила бы выбор на той самой странице, где
+    // пользователь находится. Для открытого подключения текущая страница и есть страница
+    // этого подключения, какой бы origin у неё ни был.
     if (mode === 'editor' && typeof options.url === 'string' && options.url.trim() && state.chat.url) {
       try {
-        if (new URL(state.chat.url).origin !== new URL(options.url.trim()).origin) {
+        const sameOrigin = new URL(state.chat.url).origin === new URL(options.url.trim()).origin;
+        const editingOpenProfile = typeof options.profileId === 'string' && options.profileId !== '' && options.profileId === state.settings.profileId;
+        if (!sameOrigin && !editingOpenProfile) {
           notice('warn', field === 'hideSelectors'
             ? 'Откройте страницу этого подключения во встроенном браузере и выбирайте скрываемый элемент на ней: селектор должен быть со страницы того же сайта.'
             : 'Откройте страницу этого подключения во встроенном браузере и выбирайте кнопку-якорь на ней: селектор должен быть со страницы того же сайта.');
@@ -1347,13 +1398,13 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     });
     notice('info', mode === 'editor'
       ? pickerField === 'hideSelectors'
-        ? 'Кликните элемент, который надо скрыть на странице чата — селектор допишется в поле редактора: динамические части класса отсекаются, остаётся стабильная. Esc — отмена.'
-        : 'Кликните кнопку-якорь на странице чата — селектор попадёт в поле редактора. Якорь — кнопка, видимая при пустом поле, когда модель молчит (обычно голосового набора, иногда отправки). Esc — отмена.'
+        ? 'Кликните элемент, который надо скрыть на странице чата — селектор допишется в поле редактора: динамические части класса отсекаются, остаётся стабильная. Esc — отмена (в панели или на странице).'
+        : 'Кликните кнопку-якорь на странице чата — селектор попадёт в поле редактора. Якорь — кнопка, видимая при пустом поле, когда модель молчит (обычно голосового набора, иногда отправки). Esc — отмена (в панели или на странице).'
       : pickerField === 'hideSelectors'
-        ? 'Кликните элемент на странице чата, который надо скрыть, — он запомнится для этого подключения. Якорь тут ни при чём: так убирают баннеры и панели, мешающие работе. Esc — отмена.'
+        ? 'Кликните элемент на странице чата, который надо скрыть, — он запомнится для этого подключения. Якорь тут ни при чём: так убирают баннеры и панели, мешающие работе. Esc — отмена (в панели или на странице).'
         : remember
-          ? 'Кликните кнопку-якорь на странице чата: она станет индикатором завершения ответа и будет запомнена. Якорь — кнопка, видимая при пустом поле, когда модель молчит (обычно голосового набора, иногда отправки). Esc — отмена.'
-          : 'Кликните кнопку-якорь на странице чата — она станет индикатором завершения ответа до конца сессии. Якорь — кнопка, видимая при пустом поле, когда модель молчит (обычно голосового набора, иногда отправки). Esc — отмена.');
+          ? 'Кликните кнопку-якорь на странице чата: она станет индикатором завершения ответа и будет запомнена. Якорь — кнопка, видимая при пустом поле, когда модель молчит (обычно голосового набора, иногда отправки). Esc — отмена (в панели или на странице).'
+          : 'Кликните кнопку-якорь на странице чата — она станет индикатором завершения ответа до конца сессии. Якорь — кнопка, видимая при пустом поле, когда модель молчит (обычно голосового набора, иногда отправки). Esc — отмена (в панели или на странице).');
     emit();
   }
 
@@ -1376,8 +1427,31 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     }
     const current = profile();
     if (!current) {
-      notice('warn', 'Не удалось сохранить: профиль не выбран. Выберите ИИ в выпадающем списке сверху.');
-      journal(`picker-result: профиль не выбран, селектор ${selector} не сохранён`);
+      // Подключение не выбрано — это быстрая проверка: страница открыта вставкой адреса.
+      // Селекторы никуда не пропадают: скрытие и якорь действуют на этой странице до
+      // конца сессии панели (в файл не пишутся). Предупреждение — только когда нет ни
+      // подключения, ни открытой страницы: сохранять и применять нечего.
+      if (!state.chat.url) {
+        notice('warn', 'Выберите подключение к ИИ или откройте адрес страницы чата (кнопка «Адрес»): селектор должен быть с открытой страницы.');
+        journal(`picker-result: нет подключения и страницы, селектор ${selector} не применён`);
+        emit();
+        return;
+      }
+      if (field === 'hideSelectors') {
+        if (state.sessionHides.includes(selector)) {
+          notice('info', 'Этот элемент уже скрыт на этой странице.');
+          emit();
+          return;
+        }
+        state.sessionHides = [...state.sessionHides, selector];
+        configureAgent();
+        notice('info', `Элемент скрывается на этой странице до конца сессии: ${selector}. Чтобы скрывать его насовсем, выберите подключение и повторите выбор — селектор запомнится за ним.`);
+        emit();
+        return;
+      }
+      state.sessionAnchors = { ...state.sessionAnchors, '': selector };
+      configureAgent();
+      notice('info', `Кнопка-якорь выбрана на сессию быстрой проверки: ${selector}. Чтобы запомнить её за подключением, выберите ИИ в списке сверху и повторите выбор.`);
       emit();
       return;
     }
@@ -1426,6 +1500,18 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
         emit();
       }
     });
+  }
+
+  /** Esc в панели: отменить начатый выбор элемента. Клавиша живёт в той странице,
+   *  где фокус: выбор запускается кнопкой панели, поэтому Esc чаще всего приходит
+   *  в панель, а не в страницу чата — и обработчик на странице его не видит.
+   *  Отменяем сами: сбрасываем состояние, странице уходит pickStop. */
+  function cancelPicker() {
+    if (!pickerField) return false;
+    const field = pickerField;
+    agent('pickStop').catch(() => {});
+    handlePickerResult(field, '');
+    return true;
   }
 
   /** События хоста. */
@@ -1529,6 +1615,7 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     setRunPolicy,
     setFullTrust,
     pickAnchor,
+    cancelPicker,
     openView,
     focusChat: () => host.call('chat.focus').catch(() => {}),
   };

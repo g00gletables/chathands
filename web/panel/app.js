@@ -130,6 +130,17 @@ export function startApp({ engine, root }) {
     render();
   }
 
+  // Esc в панели отменяет выбор элемента (якорь, скрытие): выбор запускается кнопкой панели,
+  // поэтому клавиатурный фокус почти всегда стоит в панели — страница чата свой Esc не видит.
+  // Слушаем на захвате, чтобы перехватить Esc раньше закрывающихся диалогов: пока идёт
+  // выбор, Esc означает «отменить выбор»; когда выбора нет, cancelPicker возвращает false
+  // и Esc работает как раньше (закрывает диалоги, строку адреса).
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || !engine.cancelPicker()) return;
+    event.preventDefault();
+    event.stopPropagation();
+  }, true);
+
   // ───────────── разделы ─────────────
 
   // Строка адреса: кнопка слева от адреса раскрывает поле с адресом текущей страницы —
@@ -150,7 +161,7 @@ export function startApp({ engine, root }) {
         // Скрытие элементов страницы — из шапки, как раньше кнопка якоря: клик по мешающему
         // элементу запоминает его селектор в подключении. Место отнимается у списка
         // подключений, который и так растёт на всю свободную ширину.
-        button('Скрыть', 'hide-element', () => engine.pickAnchor({ remember: true, field: 'hideSelectors' }), { title: 'Скрыть элемент на странице чата: нажмите и кликните то, что мешает (баннер, панель), — он запомнится и будет скрыт для этого подключения. Полный список — в настройках подключения, поле «Скрывать элементы». Esc на странице — отмена.', class: state.picking === 'hideSelectors' ? 'pressed top-fixed' : 'top-fixed', disabled: state.conversation.active }),
+        button('Скрыть', 'hide-element', () => engine.pickAnchor({ remember: true, field: 'hideSelectors' }), { title: 'Скрыть элемент на странице чата: нажмите и кликните то, что мешает (баннер, панель), — он запомнится и будет скрыт для этого подключения. Если подключение не выбрано (страница открыта вставкой адреса), скрытие действует до конца сессии. Полный список — в настройках подключения, поле «Скрывать элементы». Esc — отмена (в панели или на странице чата).', class: state.picking === 'hideSelectors' ? 'pressed top-fixed' : 'top-fixed', disabled: state.conversation.active }),
         button('◀', 'back', () => engine.navigate('back'), { title: 'Назад', disabled: state.conversation.active || !chat.canBack }),
         button('▶', 'forward', () => engine.navigate('forward'), { title: 'Вперёд', disabled: state.conversation.active || !chat.canForward }),
         button('⚙', 'settings', () => {
@@ -501,7 +512,7 @@ export function startApp({ engine, root }) {
         if (picked.field === 'hideSelectors') draft.hideSelectors = draft.hideSelectors ? `${draft.hideSelectors}, ${picked.selector}` : picked.selector;
         else if (picked.field === 'anchorSel') draft.anchorSel = picked.selector;
       }
-      const editorPick = (pickField) => button(pickField === 'anchorSel' && draft.anchorSel ? '✓ Якорь' : 'выбрать', `editor-pick-${pickField}`, () => engine.pickAnchor({ mode: 'editor', field: pickField, url: draft.url }), { class: pickField === 'anchorSel' && draft.anchorSel ? 'success' : 'secondary' });
+      const editorPick = (pickField) => button(pickField === 'anchorSel' && draft.anchorSel ? '✓ Якорь' : 'выбрать', `editor-pick-${pickField}`, () => engine.pickAnchor({ mode: 'editor', field: pickField, url: draft.url, profileId: draft.isNew ? '' : draft.id }), { class: pickField === 'anchorSel' && draft.anchorSel ? 'success' : 'secondary' });
       const input = (key, extra = {}) => h('input', { type: 'text', value: String(draft[key] ?? ''), name: key, oninput: (event) => {
         draft[key] = event.target.value;
       }, ...extra });

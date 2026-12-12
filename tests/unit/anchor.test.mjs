@@ -218,13 +218,207 @@ test('выбор скрываемого элемента (кнопка «Скр�
     assert.equal(rig.engine.state.picking, '', 'выбор завершён');
     assert.equal(rig.engine.state.profiles.find((p) => p.id === 'chatgpt').hideSelectors, '.cookie-banner', 'селектор сохранён в подключении');
     assert.equal(rig.engine.state.sessionAnchors.chatgpt, undefined, 'карта якорей не тронута');
+    // Один pickStart — один результат: после клика пикер на странице останавливается.
+    // Каждый следующий выбор — новый запуск (клик в шапке или кнопка в редакторе).
+    rig.engine.pickAnchor({ remember: true, field: 'hideSelectors' });
     rig.chat.emit({ t: 'picker-result', field: 'hideSelectors', selector: '.cookie-banner' });
     await settle();
+    rig.engine.pickAnchor({ remember: true, field: 'hideSelectors' });
     rig.chat.emit({ t: 'picker-result', field: 'hideSelectors', selector: '.ads' });
     await settle();
     const saved = JSON.parse((await rig.host.call('store.get', 'profiles'))[0]).find((p) => p.id === 'chatgpt');
     assert.equal(saved.hideSelectors, '.cookie-banner, .ads', 'повтор не дублируется, новый элемент дописывается');
     assert.equal(rig.chat.cfg?.hideSelectors, '.cookie-banner, .ads', 'агент получил обновлённый список скрытия');
+  } finally {
+    rig.cleanup();
+  }
+});
+
+test('пикер редактора выбирает на переехавшем сайте: редактируется открытое подключение', async () => {
+  // Сайт подключения переехал редиректом (lmarena.ai отвечает 301 на arena.ai): страница
+  // в браузере живёт на другом origin, но это всё ещё страница открытого подключения.
+  // Раньше проверка origin запрещала выбор на той самой странице, где пользователь находится.
+  const rig = await createRig();
+  try {
+    rig.engine.handleEvent('chatnav', ['https://moved.example/chat', '1', '0']);
+    rig.engine.pickAnchor({ mode: 'editor', url: 'https://chat.test/', profileId: 'chatgpt' });
+    assert.ok(rig.chat.requests.includes('pickStart'), 'пикер запущен на странице');
+    assert.equal(rig.engine.state.picking, 'anchorSel', 'выбор начат');
+    rig.chat.emit({ t: 'picker-result', field: 'anchorSel', selector: SEL });
+    await settle();
+    assert.deepEqual(rig.engine.state.pickerResult, { field: 'anchorSel', selector: SEL, seq: 1 }, 'селектор попал в редактор');
+    assert.ok(!rig.engine.state.notices.some((n) => /того же сайта/.test(n.text)), 'предупреждения нет');
+  } finally {
+    rig.cleanup();
+  }
+});
+
+test('пикер редактора по-прежнему отказывает на чужом сайте чужого подключения', async () => {
+  // Редактируется одно подключение, а на странице открыт совсем другой сайт, и
+  // profileId в редакторе не совпадает с открытым подключением: выбор запрещён.
+  const rig = await createRig();
+  try {
+    rig.engine.handleEvent('chatnav', ['https://other.example/', '1', '0']);
+    rig.engine.pickAnchor({ mode: 'editor', url: 'https://chat.test/', profileId: 'claude' });
+    await settle();
+    assert.ok(!rig.chat.requests.includes('pickStart'), 'пикер не запускался');
+    assert.ok(rig.engine.state.notices.some((n) => /того же сайта/.test(n.text)), 'есть объяснение');
+  } finally {
+    rig.cleanup();
+  }
+});
+
+test('Esc из панели отменяет выбор: пикер остановлен, состояние сброшено', async () => {
+  // Выбор запускается кнопкой панели, поэтому клавиатурный фокус стоит в панели и
+  // страница чата свой Esc не видит. Отмена живёт в панели: движок сам сбрасывает
+  // состояние и шлёт странице pickStop.
+  const rig = await createRig();
+  try {
+    rig.engine.pickAnchor({ remember: true });
+    assert.equal(rig.engine.state.picking, 'anchorSel', 'выбор начат');
+    assert.equal(rig.engine.cancelPicker(), true, 'отмена принята');
+    await settle();
+    assert.equal(rig.engine.state.picking, '', 'выбор завершён');
+    assert.ok(rig.chat.requests.includes('pickStop'), 'странице ушёл pickStop');
+    assert.ok(rig.engine.state.notices.some((n) => /Выбор отменён/.test(n.text)), 'есть сообщение об отмене');
+    assert.equal(rig.engine.state.profiles.find((p) => p.id === 'chatgpt').anchorSel, '', 'ничего не сохранено');
+    assert.equal(rig.engine.cancelPicker(), false, 'повторная отмена, когда выбора нет, — false: Esc работает как раньше');
+  } finally {
+    rig.cleanup();
+  }
+});
+
+test('просроченный picker-result после отмены игнорируется', async () => {
+  // Страница не успела получить pickStop и прислала результат уже отменённого выбора:
+  // сохранять его нельзя — иначе отмена «сработает» сохранением чужого селектора.
+  const rig = await createRig();
+  try {
+    rig.engine.pickAnchor({ remember: true });
+    rig.engine.cancelPicker();
+    rig.chat.emit({ t: 'picker-result', field: 'anchorSel', selector: SEL });
+    await settle();
+    assert.equal(rig.engine.state.profiles.find((p) => p.id === 'chatgpt').anchorSel, '', 'просроченный селектор не сохранён');
+    assert.equal(rig.engine.state.sessionAnchors.chatgpt, undefined, 'сессия не тронута');
+    assert.equal(rig.engine.state.picking, '', 'выбор не возобновился');
+    assert.equal(rig.engine.state.pickerResult, null, 'редактор ничего не получил');
+  } finally {
+    rig.cleanup();
+  }
+});
+
+test('быстрая проверка: скрытие без выбранного подключения действует на сессию', async () => {
+  // Страница открыта вставкой адреса (кнопка «Адрес»), подключение не выбрано: раньше
+  // выбор элемента упирался в «выберите ИИ в выпадающем списке сверху», хотя скрытие
+  // к подключению не привязано. Теперь селектор живёт до конца сессии панели.
+  const rig = await createRig();
+  try {
+    rig.engine.state.settings.profileId = '';
+    rig.engine.handleEvent('chatnav', ['https://quick.example/chat', '1', '0']);
+    rig.chat.hello(); // страница быстрой проверки: cfg уходит и без подключения
+    await settle();
+    assert.equal(rig.chat.cfg.hideSelectors, '', 'без сессии страница получает пустой список скрытия');
+    assert.equal(rig.chat.cfg.anchorSel, '', 'якоря нет');
+    assert.equal(rig.chat.cfg.endMark, '', 'маркер конца без инструкции не ставится');
+    rig.engine.pickAnchor({ remember: true, field: 'hideSelectors' });
+    rig.chat.emit({ t: 'picker-result', field: 'hideSelectors', selector: '.cookie-banner' });
+    await settle();
+    assert.deepEqual(rig.engine.state.sessionHides, ['.cookie-banner'], 'селектор в сессии быстрой проверки');
+    assert.equal(rig.engine.state.profiles.find((p) => p.id === 'chatgpt').hideSelectors, '', 'подключение не тронуто');
+    assert.equal(rig.chat.cfg.hideSelectors, '.cookie-banner', 'агент получил сессионный список скрытия');
+    assert.ok(rig.engine.state.notices.some((n) => /до конца сессии/.test(n.text)), 'в сообщении сказано, сколько живёт скрытие');
+    // Повтор не дублируется, новый элемент дописывается.
+    rig.engine.pickAnchor({ remember: true, field: 'hideSelectors' });
+    rig.chat.emit({ t: 'picker-result', field: 'hideSelectors', selector: '.cookie-banner' });
+    await settle();
+    rig.engine.pickAnchor({ remember: true, field: 'hideSelectors' });
+    rig.chat.emit({ t: 'picker-result', field: 'hideSelectors', selector: '.ads' });
+    await settle();
+    assert.deepEqual(rig.engine.state.sessionHides, ['.cookie-banner', '.ads'], 'повтор убран, новый элемент добавлен');
+    assert.equal(rig.chat.cfg.hideSelectors, '.cookie-banner, .ads', 'агент получил обновлённый сессионный список');
+    // Перезагрузка страницы не теряет сессию: hello снова доезжает до cfg.
+    rig.chat.hello();
+    await settle();
+    assert.equal(rig.chat.cfg.hideSelectors, '.cookie-banner, .ads', 'скрытия переживают перезагрузку страницы');
+  } finally {
+    rig.cleanup();
+  }
+});
+
+test('быстрая проверка: якорь без подключения работает в доставке', async () => {
+  const rig = await createRig();
+  try {
+    rig.engine.state.settings.profileId = '';
+    rig.engine.handleEvent('chatnav', ['https://quick.example/chat', '1', '0']);
+    rig.engine.pickAnchor();
+    rig.chat.emit({ t: 'picker-result', field: 'anchorSel', selector: SEL });
+    await settle();
+    assert.equal(rig.engine.state.sessionAnchors[''], SEL, 'якорь быстрой проверки под пустым ключом');
+    assert.equal(rig.chat.cfg.anchorSel, SEL, 'страница знает якорь');
+    assert.equal(rig.engine.state.profiles.find((p) => p.id === 'chatgpt').anchorSel, '', 'подключение не тронуто');
+    // Доставка уходит с этим якорем: anchorReady спрашивается с селектором сессии.
+    await rig.engine.sendCustom('привет, это быстрая проверка');
+    await settle();
+    assert.deepEqual(rig.chat.sentTexts, ['привет, это быстрая проверка'], 'сообщение ушло без выбранного подключения');
+    assert.ok(rig.chat.requests.includes('anchorReady'), 'якорь проверялся при доставке');
+  } finally {
+    rig.cleanup();
+  }
+});
+
+test('выбор подключения завершает быструю проверку: сессионные скрытия и якорь очищаются', async () => {
+  const rig = await createRig();
+  try {
+    rig.engine.state.settings.profileId = '';
+    rig.engine.handleEvent('chatnav', ['https://quick.example/chat', '1', '0']);
+    rig.engine.pickAnchor({ remember: true, field: 'hideSelectors' });
+    rig.chat.emit({ t: 'picker-result', field: 'hideSelectors', selector: '.cookie-banner' });
+    rig.engine.pickAnchor();
+    rig.chat.emit({ t: 'picker-result', field: 'anchorSel', selector: SEL });
+    await settle();
+    assert.equal(rig.engine.state.sessionHides.length, 1, 'скрытие быстрой проверки на месте');
+    rig.engine.updateSettings({ profileId: 'chatgpt' });
+    await settle();
+    assert.deepEqual(rig.engine.state.sessionHides, [], 'скрытия быстрой проверки очищены');
+    assert.equal(rig.engine.state.sessionAnchors[''], undefined, 'якорь быстрой проверки очищен');
+    rig.chat.hello(); // страница переехала на адрес подключения
+    await settle();
+    assert.equal(rig.chat.cfg.hideSelectors, '', 'странице уходит конфиг подключения без сессионного списка');
+  } finally {
+    rig.cleanup();
+  }
+});
+
+test('предупреждение о выборе — только когда нет ни подключения, ни страницы', async () => {
+  // Без подключения, но с открытой страницей инструкция уходит: быстрая проверка легальна.
+  const rig = await createRig();
+  try {
+    rig.engine.state.settings.profileId = '';
+    rig.engine.handleEvent('chatnav', ['https://quick.example/chat', '1', '0']);
+    await rig.engine.sendPrompt('start');
+    await settle();
+    assert.equal(rig.chat.sentTexts.length, 1, 'инструкция ушла на страницу быстрой проверки');
+    assert.match(rig.chat.cfg.endMark, /^@@END\([a-z0-9]{6}\)$/, 'персональный маркер конца доезжает без подключения');
+    // Нет ни подключения, ни страницы: доставлять некуда — одно предупреждение.
+    rig.engine.state.chat.agent = false;
+    rig.engine.state.chat.url = '';
+    const ok = await rig.engine.sendPrompt('start');
+    await settle();
+    assert.equal(ok, false, 'отправка не начата');
+    assert.ok(rig.engine.state.notices.some((n) => /Выберите подключение|откройте адрес/.test(n.text)), 'есть подсказка, что делать');
+  } finally {
+    rig.cleanup();
+  }
+});
+
+test('результат пикера без подключения и без адреса страницы: предупреждение, ничего не применено', async () => {
+  const rig = await createRig();
+  try {
+    rig.engine.state.settings.profileId = '';
+    rig.engine.pickAnchor({ remember: true, field: 'hideSelectors' });
+    rig.chat.emit({ t: 'picker-result', field: 'hideSelectors', selector: '.x' });
+    await settle();
+    assert.ok(rig.engine.state.notices.some((n) => /Выберите подключение|откройте адрес/.test(n.text)), 'сохранять и применять нечего');
+    assert.deepEqual(rig.engine.state.sessionHides, [], 'сессия не засорена');
   } finally {
     rig.cleanup();
   }
