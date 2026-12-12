@@ -121,7 +121,10 @@ scenario('слишком большой результат отклоняетс�
   assert.deepEqual([big.ok, big.code], [false, 'too_big']);
   assert.match(big.message, /pc\.write/);
   // В журнале страницы — только отказы политики содержимого: это и есть её работа.
-  const other = box.problems.filter((line) => !/Refused to (connect|load the script|evaluate a string|create a worker)/.test(line));
+  // Новые сборки Chromium формулируют отказ иначе («Connecting to … violates …»),
+  // старые — «Refused to …»; принимаем обе.
+  const refusal = /Content Security Policy|Refused to (connect|load the script|evaluate a string|create a worker)/;
+  const other = box.problems.filter((line) => !refusal.test(line));
   assert.deepEqual(other, [], 'посторонних ошибок на странице за все тесты нет');
-  assert.ok(box.problems.some((line) => /Refused to connect/.test(line)) && box.problems.some((line) => /Refused to evaluate a string/.test(line)), 'сеть и eval остановила именно политика содержимого кадра');
+  assert.ok(box.problems.some((line) => /Refused to connect|Connecting to/.test(line)) && box.problems.some((line) => /Refused to evaluate a string|Evaluating a string/.test(line)), 'сеть и eval остановила именно политика содержимого кадра');
 });

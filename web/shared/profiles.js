@@ -20,13 +20,12 @@ export const BUILTIN_PROFILES = Object.freeze([
 export const PROFILE_DEFAULTS = Object.freeze({
   inputSel: '', // селектор поля ввода; пусто — искать автоматически
   sendSel: '', // селектор кнопки отправки; пусто — искать автоматически
+  anchorSel: '', // селектор кнопки-якоря (индикатор конца ответа); пусто — следить без якоря
   outputSel: '', // селектор сообщения-ответа; пусто — текст ответа не читается
   hideSelectors: '', // CSS-селекторы элементов, которые нужно скрывать (через запятую)
   insert: 'cdp', // cdp — средствами браузера, как набор с клавиатуры; dom — прямой записью в поле
-  send: 'enter', // enter | click
+  send: 'enter', // enter | click | button — кнопка без запасного Enter
   quietMs: 1500, // пауза тишины: сколько страница должна не меняться, чтобы считать ответ ИИ законченным
-  maxChars: 12000, // предел длины одного результата
-  userAgent: '',
 });
 
 const clamp = (value, low, high, fallback) => {
@@ -53,7 +52,6 @@ export function normalizeProfile(raw, index = 0) {
     return null;
   }
   const id = /^[a-z0-9-]{1,40}$/.test(raw.id ?? '') ? raw.id : `site-${index + 1}-${host.replace(/[^a-z0-9]+/gi, '-').toLowerCase().slice(0, 24)}`;
-  const userAgent = text(raw.userAgent, 400);
   const added = Number(raw.added);
   return {
     id,
@@ -64,13 +62,12 @@ export function normalizeProfile(raw, index = 0) {
     added: Number.isFinite(added) && added > 0 ? Math.min(Math.round(added), 8640000000000000) : 0,
     inputSel: text(raw.inputSel, 300),
     sendSel: text(raw.sendSel, 300),
+    anchorSel: text(raw.anchorSel, 300),
     outputSel: text(raw.outputSel, 300),
     hideSelectors: text(raw.hideSelectors, 2000),
     insert: raw.insert === 'dom' ? 'dom' : 'cdp',
-    send: ['enter', 'click'].includes(raw.send) ? raw.send : 'enter',
+    send: ['enter', 'click', 'button'].includes(raw.send) ? raw.send : 'enter',
     quietMs: clamp(raw.quietMs, 300, 20000, PROFILE_DEFAULTS.quietMs),
-    maxChars: clamp(raw.maxChars, 1000, 200000, PROFILE_DEFAULTS.maxChars),
-    userAgent: /[\x00-\x1F\x7F]/.test(userAgent) ? '' : userAgent,
   };
 }
 

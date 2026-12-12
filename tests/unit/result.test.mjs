@@ -64,15 +64,46 @@ test('инструкция строится из списка команд и с
     assert.ok(text.includes(EXAMPLE));
     assert.match(text, /run_disabled/);
     assert.ok(buildStartPrompt({ lang, runPolicy: 'ask' }) !== text);
-    // В инструкции ровно один настоящий блок — образец.
+    // В инструкции ровно один блок — пустой образец формы, а не команда.
     const blocks = scanBlocks(text);
     assert.deepEqual(blocks.map((b) => b.complete), [true]);
     const chain = validateChain(parseBlock(blocks[0].json));
-    assert.equal(chain.id, '0');
-    assert.ok(chain.steps.every((step) => COMMANDS[step.name].risk === 'look'), 'образец только смотрит');
+    assert.equal(chain.steps.length, 0, 'образец пустой');
+    assert.equal(chain.id, '');
     assert.equal(scanBlocks(buildReminderPrompt({ lang })).length, 0);
     assert.equal(scanBlocks(buildPartialPrompt({ lang })).length, 0);
   }
-  assert.match(buildStartPrompt(), /^Ты уже подключён и работаешь через инструмент ChatHands/);
-  assert.match(buildStartPrompt({ lang: 'en' }), /^You are already connected and working through a tool called ChatHands/);
+  assert.match(buildStartPrompt({ startId: 3000 }), /НУМЕРАЦИЯ[\s\S]*с 3000: первый блок — id "3000"/, 'стартовый номер нумерации в инструкции');
+  assert.match(buildStartPrompt({ startId: 3000 }), /"id":"3000"/, 'пример ответа показывает стартовый номер');
+  assert.match(buildStartPrompt({ lang: 'en', startId: 3000 }), /NUMBERING[\s\S]*at 3000: the first block is id "3000"/);
+  // Маркер конца ответа появляется только с токеном сессии.
+  assert.match(buildStartPrompt({ token: 'x7k2m' }), /9\. Каждый ответ заканчивай строкой @@END\(x7k2m\) — отдельной строкой/);
+  assert.match(buildStartPrompt({ lang: 'en', token: 'x7k2m' }), /9\. End every reply with the line @@END\(x7k2m\)/);
+  assert.ok(!buildStartPrompt().includes('@@END('), 'без токена правила конца ответа нет');
+  assert.match(buildReminderPrompt({ token: 'x7k2m' }), /@@END\(x7k2m\)/);
+  assert.ok(!buildReminderPrompt().includes('@@END('), 'в напоминании без токена маркера нет');
+  assert.match(buildStartPrompt(), /^Дальнейшее общение в этом чате ведётся по протоколу ChatHands/);
+  assert.match(buildStartPrompt({ lang: 'en' }), /^In this chat we follow the ChatHands protocol/);
+});
+
+test('инструкция не утверждает подключение и задаёт цикл работы', () => {
+  const ru = buildStartPrompt({ lang: 'ru' });
+  const en = buildStartPrompt({ lang: 'en' });
+  // Отказницы (Алиса) спорят с утверждениями о факте подключения — в инструкции их нет.
+  assert.ok(!/подключ|инструмент/.test(ru), 'в инструкции нет «подключён» и «инструмент»');
+  assert.ok(!/already connected|a tool called/.test(en), 'в EN-инструкции нет утверждений о подключении');
+  // Цикл работы: четыре фазы, план ждёт «ок», файловые соглашения на месте.
+  assert.match(ru, /ЦИКЛ РАБОТЫ/);
+  assert.match(ru, /жди моего «ок»/);
+  assert.match(en, /WORKFLOW/);
+  assert.match(en, /wait for my “ok”/);
+  for (const text of [ru, en]) {
+    assert.match(text, /PLAN\.md/);
+    assert.match(text, /TASK\.md/);
+    assert.match(text, /\[x\]/);
+    assert.match(text, /AI_RULES\.md/);
+    assert.match(text, /fs\.replace/);
+  }
+  // Напоминание остаётся про формат и методологию не дублирует.
+  assert.ok(!buildReminderPrompt().includes('TASK.md'), 'в напоминании методологии нет');
 });

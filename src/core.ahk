@@ -315,12 +315,12 @@ class HandsText {
 
 ; ───────────────────────── ядро ─────────────────────────
 class HandsCore {
-    static Version := '0.2.29'
+    static Version := '0.2.65'
 
     ; Типы файлов, которые команда open открывает без включённого запуска программ.
     static SafeOpenTypes := HandsCore.MakeSet('txt md log csv tsv json xml yaml yml ini pdf png jpg jpeg gif bmp webp docx xlsx pptx rtf odt ods odp html htm')
 
-    static StoreKeys := HandsCore.MakeSet('settings profiles prompts memory journal')
+    static StoreKeys := HandsCore.MakeSet('settings profiles prompts memory blockStart journal')
 
     ; операция → [наименьшее число аргументов, наибольшее, метод]
     static Ops := Map(
@@ -335,9 +335,9 @@ class HandsCore {
         'fs.move', [2, 3, 'OpFsMove'],
         'fs.copy', [2, 3, 'OpFsCopy'],
         'fs.delete', [1, 1, 'OpFsDelete'],
-        'proc.run', [1, 2, 'OpProcRun'],
+        'proc.run', [1, 3, 'OpProcRun'],
         'proc.stop', [0, 0, 'OpProcStop'],
-        'shell.open', [1, 1, 'OpShellOpen'],
+        'shell.open', [1, 2, 'OpShellOpen'],
         'store.get', [1, 1, 'OpStoreGet'],
         'store.set', [2, 2, 'OpStoreSet'],
         'store.append', [2, 2, 'OpStoreAppend'],
@@ -366,8 +366,10 @@ class HandsCore {
             FileAppend('', this.iniPath, 'UTF-16')
         try FileDelete(this.tmpDir '\run-*.txt')
         this.protectedDirs := [this.dataDir]
-        if this.appDir != ''
+        if this.appDir != '' {
             this.protectedDirs.Push(this.appDir)
+            this.PrependRuntimePath()
+        }
         this.isElevated := A_IsAdmin ? 1 : 0
         this.recycler := 0
         this.queue := []
@@ -391,6 +393,25 @@ class HandsCore {
         if saved != '' {
             try this.root := this.CheckRoot(saved)
         }
+    }
+
+    PrependRuntimePath() {
+        extra := []
+        for sub in ['bin\node', 'bin\python', 'bin\python\Scripts'] {
+            dir := this.appDir '\' sub
+            if DirExist(dir)
+                extra.Push(dir)
+        }
+        if !extra.Length
+            return
+        cur := EnvGet('PATH')
+        prefix := ''
+        for dir in extra {
+            if !InStr(';' cur ';', ';' dir ';')
+                prefix .= dir ';'
+        }
+        if prefix != ''
+            EnvSet('PATH', prefix cur)
     }
 
     Limit(name, fallback, low, high) {
@@ -990,11 +1011,14 @@ class HandsCore {
             throw HandsError('run_disabled', 'ChatHands запущен с правами администратора — команды run доступны только с включённым «Полным доверием»')
     }
 
-    ; В состоянии «с подтверждением» каждый запуск подтверждается окном Windows —
-    ; кроме случая «полного доверия»: тогда окно пропускается, но CheckRunApproved всё равно действует.
-    RequireRun(question) {
+    ; В состоянии «с подтверждением» каждый запуск подтверждается окном Windows. Окно
+    ; пропускается при полном доверии, а также когда панель передала отметку trusted='1':
+    ; запуск уже покрыт грантом на блок («Выполнить» или «разрешить всё в этом блоке»),
+    ; и команда была видна в карточке блока или в вопросе панели (Б-7 ТЗ).
+    ; CheckRunAllowed действует всегда: deny, администратор без полного доверия, нет папки.
+    RequireRun(question, trusted := false) {
         this.CheckRunAllowed()
-        if this.runPolicy == 'ask' && !this.fullTrust && !this.glue.Confirm('ChatHands — запуск программы', question '`n`nРазрешить?')
+        if this.runPolicy == 'ask' && !this.fullTrust && !trusted && !this.glue.Confirm('ChatHands — запуск программы', question '`n`nРазрешить?')
             throw HandsError('denied', 'пользователь не разрешил запуск')
     }
 
@@ -1006,8 +1030,10 @@ class HandsCore {
         return text
     }
 
-    ; proc.run <командная строка> [секунд]. Ответ приходит позже:
+    ; proc.run <командная строка> [секунд] [подтверждено_панелью]. Ответ приходит позже:
     ; код завершения, превышено ли время, длительность мс, обрезан ли вывод, вывод.
+    ; Третьим аргументом панель передаёт отметку подтверждения: '1' — запуск покрыт грантом
+    ; на блок, окно Windows не показывается (Б-7 ТЗ); пусто или '0' — спрашиваем как обычно.
     OpProcRun(reqId, a) {
         command := a[1]
         seconds := 60
@@ -1016,6 +1042,10 @@ class HandsCore {
                 throw HandsError('bad_args', 'время ожидания должно быть числом секунд')
             seconds := Integer(a[2])
         }
+        trusted := a.Length >= 3 ? a[3] : '0'
+        if trusted != '0' && trusted != '1'
+            throw HandsError('bad_args', 'отметка подтверждения панели: 0 или 1')
+        trusted := trusted == '1'
         seconds := Min(Max(seconds, 1), this.maxRunSeconds)
         ; Сначала запреты и проверка самой команды, и только потом вопрос пользователю:
         ; спрашивать согласие на команду, которая всё равно не запустится, незачем.
@@ -1028,7 +1058,7 @@ class HandsCore {
             throw HandsError('bad_args', 'слишком длинная команда')
         if this.jobs.Count >= 8
             throw HandsError('busy', 'уже выполняется слишком много программ')
-        this.RequireRun('Команда:`n`n' HandsCore.ForDialog(command) '`n`nПапка запуска: ' this.root '`nОграничение по времени: ' seconds ' с')
+        this.RequireRun('Команда:`n`n' HandsCore.ForDialog(command) '`n`nПапка запуска: ' this.root '`nОграничение по времени: ' seconds ' с', trusted)
         job := {started: A_TickCount, deadline: A_TickCount + seconds * 1000, timedOut: 0, stopped: 0, process: 0, group: 0}
         job.outFile := this.tmpDir '\run-' A_TickCount '-' Random(1000, 9999) '.txt'
         ; Команда передаётся интерпретатору cmd напрямую, одной строкой: «/s /c "…"» означает
@@ -1247,16 +1277,20 @@ class HandsCore {
         this.queue := []
     }
 
-    ; shell.open <путь>: открыть файл или папку программой по умолчанию. Файл любого типа,
-    ; кроме короткого списка документов, — это запуск программы со всеми его правилами.
+    ; shell.open <путь> [подтверждено_панелью]: открыть файл или папку программой по умолчанию.
+    ; Файл любого типа, кроме короткого списка документов, — это запуск программы со всеми
+    ; его правилами; отметка подтверждения панели снимает окно Windows так же, как у proc.run.
     OpShellOpen(reqId, a) {
         full := this.Resolve(a[1])
+        trusted := a.Length >= 2 ? a[2] : '0'
+        if trusted != '0' && trusted != '1'
+            throw HandsError('bad_args', 'отметка подтверждения панели: 0 или 1')
         kind := this.MustExist(full)
         if kind == 'link'
             throw HandsError('link_in_path', 'ссылки не открываются')
         if kind == 'file' && !HandsCore.SafeOpenTypes.Has(HandsCore.Extension(full)) {
             this.CheckRunAllowed()
-            this.RequireRun('Открыть файл (для Windows это запуск программы):`n`n' HandsCore.ForDialog(this.RelOf(full)))
+            this.RequireRun('Открыть файл (для Windows это запуск программы):`n`n' HandsCore.ForDialog(this.RelOf(full)), trusted == '1')
         }
         this.glue.ShellOpen(full)
         return [kind]

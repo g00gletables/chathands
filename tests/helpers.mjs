@@ -54,6 +54,7 @@ export const blockText = (object) => JSON.stringify(object);
  * Поведение настраивается полями: found, cdpWorks, insertWorks, enterWorks, clickWorks, transform.
  */
 export function createFakeChat(host) {
+  const stripText = (value) => String(value ?? '').replace(/[\s\u00a0\u200b\ufeff]+/g, '');
   const chat = {
     composer: '',
     found: true,
@@ -61,30 +62,40 @@ export function createFakeChat(host) {
     insertWorks: true,
     enterWorks: true,
     clickWorks: true,
+    clickFailsFirst: 0, // сколько первых кликов по кнопке «не нашёл кнопку» (появилась не сразу)
+    clickDisabled: 0, // сколько первых кликов отвечают «кнопка есть, но не активна» (сайт не зарегистрировал текст)
+    keepsText: false, // как Gemini: сообщение ушло, но поле ещё держит текст
+    anchorSel: '',      // селектор кнопки-якоря, переданный панели
+    anchorReady: true,  // false — кнопка-якорь не активна (модель «отвечает»)
+    anchorWhy: 'disabled', // причина неактивности: disabled | absent | hidden
     transform: null, // (text) => text: как сайт искажает вставленное
     sentTexts: [],
     requests: [],
     cfg: null,
+    visibleBlocks: [], // тексты блоков, которые отвечает поручение sweep (снятие предохранителя)
     emit: (message) => host.fromChat(JSON.stringify(message)),
     hello: () => chat.emit({ t: 'hello', url: 'https://chat.test/' }),
-    quiet: (partial) => chat.emit(partial ? { t: 'quiet', partial } : { t: 'quiet' }),
+    /** Тишина страницы; sealed — «маркер конца ответа уже на странице» (см. Раунд 42). */
+    quiet: (partial, sealed) => chat.emit(sealed ? { t: 'quiet', sealed: true, ...(partial ? { partial } : {}) } : partial ? { t: 'quiet', partial } : { t: 'quiet' }),
     busy: () => chat.emit({ t: 'busy' }),
+    /** Страница сменила разговор без перезагрузки (тихий переезд, как у GPT). */
+    moved: () => chat.emit({ t: 'moved' }),
     /** ИИ написал блоки (после нашего сообщения, если не сказано иное). */
     blocks(...items) {
       chat.emit({ t: 'blocks', list: items.map((item) => (typeof item === 'string' ? { text: item, own: false, after: true } : item)) });
     },
-    /** Пользователь сам отправил сообщение в чате. */
+    /** Пользователь сам отправил сообщение в чате (текст — как его видит агент: без пробелов). */
     userSends(text = 'сделай что-нибудь') {
       chat.sentTexts.push(text);
-      chat.emit({ t: 'sent' });
+      chat.emit({ t: 'sent', text: stripText(text) });
     },
   };
   const submit = () => {
     if (!chat.composer) return;
       chat.sentTexts.push(chat.composer);
       const sentText = chat.composer;
-      chat.composer = '';
-      chat.emit({ t: 'sent' });
+      if (!chat.keepsText) chat.composer = '';
+      chat.emit({ t: 'sent', text: stripText(sentText) });
       host.state.onChatSubmit?.(sentText);
   };
   host.state.onChatPost = (raw) => {
@@ -99,6 +110,13 @@ export function createFakeChat(host) {
     switch (message.op) {
       case 'isGenerating':
         reply({ generating: Boolean(chat.generating) });
+        break;
+      case 'anchorReady':
+        // Кнопка-якорь: по умолчанию якорь не задан (has=false) — готов безусловно;
+        // тесты включают chat.anchorSel и выставляют chat.anchorReady=false для «занято»,
+        // chat.anchorWhy задаёт причину («disabled», «absent», «hidden»).
+        if (typeof chat.onAnchorReady === 'function') chat.onAnchorReady();
+        reply({ ok: true, has: Boolean(chat.anchorSel || message.sel), ready: chat.anchorReady !== false, why: chat.anchorReady === false ? (chat.anchorWhy ?? 'disabled') : 'active' });
         break;
       case 'checkOutput':
         reply({ ok: Boolean(chat.cfg?.outputSel) });
@@ -117,13 +135,39 @@ export function createFakeChat(host) {
       case 'read':
         reply({ text: chat.composer });
         break;
-      case 'click':
+      case 'click': {
+        if (chat.clickDisabled > 0) {
+          chat.clickDisabled -= 1;
+          reply({ ok: false, why: 'disabled' });
+          break;
+        }
+        if (chat.clickFailsFirst > 0) {
+          chat.clickFailsFirst -= 1;
+          reply({ ok: false });
+          break;
+        }
         if (chat.clickWorks) submit();
         reply({ ok: chat.clickWorks });
         break;
+      }
       case 'append':
         chat.composer += (chat.composer ? '\n' : '') + message.text;
         reply({ ok: true });
+        break;
+      case 'sweep':
+        // Снимок видимых блоков для снятия предохранителя; тесты задают список сами.
+        reply({ ok: true, list: chat.visibleBlocks ?? [] });
+        break;
+      case 'sentCheck': {
+        // Примета ушедшего сообщения: начало текста ищется среди отправленных,
+        // но не в поле ввода (поле в «странице чата» живёт отдельно).
+        const want = stripText(message.text ?? '');
+        const sent = want.length >= 60 && chat.sentTexts.some((text) => stripText(text).includes(want.slice(0, 60)));
+        reply({ ok: true, sent });
+        break;
+      }
+      case 'armSent':
+        reply({ ok: true, armed: true });
         break;
       default:
         reply({ ok: false });

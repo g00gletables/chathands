@@ -90,7 +90,7 @@ store.append	settings	x	=>	err	bad_args
 store.set	journal	x	=>	err	bad_args
 
 # запуск программ: выключен, пока пользователь не включит его в окне Windows
-hello	=>	ok	0.2.29	*	*	*	deny	*	0	*	0
+hello	=>	ok	0.2.65	*	*	*	deny	*	0	*	0
 cfg.runPolicy	=>	ok	deny	0
 proc.run	echo 1	=>	err	run_disabled
 fs.write	tool.exe	MZ	=>	ok	2	0	utf-8
@@ -104,6 +104,11 @@ cfg.runPolicy	ask	=>	err	denied
 cfg.runPolicy	=>	ok	deny	0
 @confirm	да
 cfg.runPolicy	ask	=>	ok	ask	0
+# отметка подтверждения панели: запуск покрыт грантом на блок — окно Windows не показывается
+proc.run	echo 1	60	1	=>	ok	0	0	*	0	*
+shell.open	tool.exe	1	=>	ok	file
+proc.run	echo 1	60	2	=>	err	bad_args
+shell.open	tool.exe	2	=>	err	bad_args
 proc.run		=>	err	bad_args
 proc.run	echo 1%0Aecho 2	=>	err	bad_args
 proc.run	echo 1	скоро	=>	err	bad_args

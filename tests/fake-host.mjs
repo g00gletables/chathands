@@ -11,12 +11,12 @@ import { normalizePath } from '../web/shared/paths.js';
 
 const OPS = {
   hello: [0, 0], 'ws.choose': [0, 0], 'ws.reveal': [0, 0], 'fs.stat': [1, 1], 'fs.list': [1, 4], 'fs.read': [1, 1],
-  'fs.write': [2, 5], 'fs.mkdir': [1, 1], 'fs.move': [2, 3], 'fs.copy': [2, 3], 'fs.delete': [1, 1], 'proc.run': [1, 2],
-  'proc.stop': [0, 0], 'shell.open': [1, 1], 'store.get': [1, 1], 'store.set': [2, 2], 'store.append': [2, 2], 'cfg.runPolicy': [0, 1], 'cfg.fullTrust': [0, 1],
-  'chat.post': [1, 1], 'chat.cdp': [2, 2], 'chat.open': [1, 2], 'chat.nav': [1, 1], 'chat.focus': [0, 0], 'chat.devtools': [0, 0],
+  'fs.write': [2, 5], 'fs.mkdir': [1, 1], 'fs.move': [2, 3], 'fs.copy': [2, 3], 'fs.delete': [1, 1], 'proc.run': [1, 3],
+  'proc.stop': [0, 0], 'shell.open': [1, 2], 'store.get': [1, 1], 'store.set': [2, 2], 'store.append': [2, 2], 'cfg.runPolicy': [0, 1], 'cfg.fullTrust': [0, 1],
+  'chat.post': [1, 1], 'chat.cdp': [2, 2], 'chat.open': [1, 1], 'chat.nav': [1, 1], 'chat.focus': [0, 0], 'chat.devtools': [0, 0],
   'app.layout': [1, 1], 'app.popups': [1, 1], 'app.attention': [0, 0], 'app.external': [1, 1], 'app.clearprofile': [0, 0], 'app.view': [1, 1],
 };
-const STORE_KEYS = new Set(['settings', 'profiles', 'prompts', 'memory', 'journal']);
+const STORE_KEYS = new Set(['settings', 'profiles', 'prompts', 'memory', 'blockStart', 'journal']);
 const SAFE_OPEN = new Set('txt md log csv tsv json xml yaml yml ini pdf png jpg jpeg gif bmp webp docx xlsx pptx rtf odt ods odp html htm'.split(' '));
 const VIRTUAL_ROOT = 'C:\\FakeWork';
 
@@ -178,14 +178,18 @@ export function createFakeHost(options = {}) {
     if (!state.root) throw new HandsError('no_workspace', 'рабочая папка не выбрана');
     if (state.elevated && !state.fullTrust) throw new HandsError('run_disabled', 'ChatHands запущен с правами администратора — команды run доступны только с включённым «Полным доверием»');
   };
-  const requireRun = (question) => {
+  /** Согласие хоста на запуск. trusted='1' — панель уже подтвердила запуск грантом на блок
+   *  («Выполнить» или «разрешить всё в этом блоке»): окно Windows не показывается (Б-7 ТЗ). */
+  const requireRun = (question, trusted) => {
     checkRun();
-    if (state.policy === 'ask' && !state.fullTrust && !confirm('ChatHands — запуск программы', question)) throw new HandsError('denied', 'пользователь не разрешил запуск');
+    if (state.policy === 'ask' && !state.fullTrust && trusted !== '1' && !confirm('ChatHands — запуск программы', question)) throw new HandsError('denied', 'пользователь не разрешил запуск');
   };
   const storePath = (key) => {
     if (!STORE_KEYS.has(key)) throw new HandsError('bad_args', 'неизвестный раздел хранилища');
     return join(data, 'store', `${key}.txt`);
   };
+
+  const isInside = (child, parent) => { const norm = (p) => p.toLowerCase().split('\\').join('/'); return norm(child).startsWith(`${norm(parent)}/`); };
 
   function prepareTransfer(a, copying) {
     const source = resolve(a[0], false);
@@ -193,12 +197,12 @@ export function createFakeHost(options = {}) {
     const kind = mustExist(source);
     if (copying && kind === 'dir') guardLinks(source);
     if (source.toLowerCase() === dest.toLowerCase()) throw new HandsError('same_path', 'источник и назначение совпадают');
-    if (dest.toLowerCase().startsWith(`${source.toLowerCase()}/`)) throw new HandsError('bad_target', 'нельзя переносить папку внутрь самой себя');
+    if (isInside(dest, source)) throw new HandsError('bad_target', 'нельзя переносить папку внутрь самой себя');
     const destKind = kindOf(dest);
     let replaced = 0;
     if (destKind !== 'none') {
       if (!(a[2] === '1' || a[2] === 'true')) throw new HandsError('exists', `назначение уже существует: ${relOf(dest)}`);
-      if (source.toLowerCase().startsWith(`${dest.toLowerCase()}/`)) throw new HandsError('bad_target', 'назначение содержит источник');
+      if (isInside(source, dest)) throw new HandsError('bad_target', 'назначение содержит источник');
       if (destKind === 'dir') guardLinks(dest);
       recycle(dest);
       replaced = 1;
@@ -208,7 +212,7 @@ export function createFakeHost(options = {}) {
   }
 
   const core = {
-    hello: () => ['0.2.29', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
+    hello: () => ['0.2.65', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
     'ws.choose'() {
       if (!state.pick) throw new HandsError('cancelled', 'папка не выбрана');
       if (!/^[a-z]:\\[^\\]/i.test(state.pick) || /^[a-z]:\\(windows|program files|users)(\\|$)/i.test(state.pick)) throw new HandsError('bad_root', 'системная папка рабочей папкой быть не может');
@@ -337,11 +341,13 @@ export function createFakeHost(options = {}) {
         if (!/^\d{1,6}$/.test(a[1])) throw new HandsError('bad_args', 'время ожидания должно быть числом секунд');
         seconds = Number(a[1]);
       }
+      const trusted = a.length >= 3 ? a[2] : '0';
+      if (trusted !== '0' && trusted !== '1') throw new HandsError('bad_args', 'отметка подтверждения панели: 0 или 1');
       checkRun();
       if (!command.trim()) throw new HandsError('bad_args', 'пустая команда');
       if (/[\x00-\x08\x0A-\x1F]/.test(command)) throw new HandsError('bad_args', 'команда должна быть одной строкой');
       if (command.length > 7000) throw new HandsError('bad_args', 'слишком длинная команда');
-      requireRun(`Команда:\n\n${command}`);
+      requireRun(`Команда:\n\n${command}`, trusted);
       const outcome = state.runHandler ? state.runHandler(command, seconds) : { code: 0, out: '' };
       const shape = (r) => [r.code ?? 0, r.timedOut ? 1 : 0, r.ms ?? 10, r.truncated ? 1 : 0, r.out ?? ''];
       if (outcome && typeof outcome.then === 'function') {
@@ -365,11 +371,13 @@ export function createFakeHost(options = {}) {
     },
     'shell.open'(a) {
       const full = resolve(a[0]);
+      const trusted = a.length >= 2 ? a[1] : '0';
+      if (trusted !== '0' && trusted !== '1') throw new HandsError('bad_args', 'отметка подтверждения панели: 0 или 1');
       const kind = mustExist(full);
       if (kind === 'link') throw new HandsError('link_in_path', 'ссылки не открываются');
       const name = basename(full);
       const ext = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : '';
-      if (kind === 'file' && !SAFE_OPEN.has(ext)) requireRun(`Открыть файл (для Windows это запуск программы):\n\n${relOf(full)}`);
+      if (kind === 'file' && !SAFE_OPEN.has(ext)) requireRun(`Открыть файл (для Windows это запуск программы):\n\n${relOf(full)}`, trusted);
       state.opened.push(relOf(full) || '.');
       return [kind];
     },

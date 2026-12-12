@@ -14,11 +14,14 @@ import { formatResult, formatFailure } from './result.js';
 import { createChatLink } from './chatlink.js';
 import { createMemory } from './memory.js';
 import { normalizeSettings, parseSettings } from './settings.js';
-import { normalizeProfiles, defaultProfiles } from './profiles.js';
+import { normalizeProfiles, defaultProfiles, isChatUrl } from './profiles.js';
 import { buildStartPrompt, buildReminderPrompt, buildPartialPrompt } from './prompt.js';
 
 /** Сколько действует состояние «ждём ответа ИИ» после отправки сообщения. */
 export const ARM_TTL = 20 * 60 * 1000;
+/** Предохранитель доставки: обычная доставка заканчивается за ~2 минуты с запасом;
+ * дольше — значит, завис запрос к хосту или странице, и его надо показать как отказ. */
+export const DELIVER_TIMEOUT_MS = 150 * 1000;
 const MAX_ENTRIES = 200;
 
 /**
@@ -36,19 +39,34 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     hello: { version: '', ahk: '', os: '', root: '', runPolicy: 'deny', dataDir: '', elevated: false, fullTrust: false },
     settings: normalizeSettings(null),
     profiles: defaultProfiles(),
+    // Якоря, выбранные кликом на сессию (id подключения → селектор). В файл не пишутся:
+    // за сессию сайт вряд ли изменится, а устаревший сохранённый селектор у простого
+    // пользователя чинить трудно — новый выбор просто перекрывает его до конца сессии.
+    sessionAnchors: {},
+    // Результат пикера для редактора подключения (кнопка «Выбрать кликом» в настройках):
+    // панель переносит его в поле черновика, сохранение — за кнопкой «Сохранить».
+    pickerResult: null,
+    picking: '', // идёт выбор элемента на странице чата: имя поля или пусто
     prompts: [],
     chat: { url: '', title: '', canBack: false, canForward: false, error: '', agent: false },
     entries: [],
     conversation: { active: false, topic: '', turn: 0, transcript: [], error: '' },
     ask: null,
+    hold: false,
+    cycleStarted: false, // обмен командами начался: ИИ ответил первым блоком
     running: false,
     pending: 0, // сколько результатов ждёт отправки
     unsent: null,
+    delivering: false, // идёт доставка сообщения: панель показывает статус шага
+    deliverStep: '', // на каком шаге стоит доставка (ждёт генерации, якоря, поля ввода…)
     partial: '',
     notices: [],
     journal: [],
   };
   const memory = createMemory();
+  let blockStart = 0; // стартовый номер нумерации блоков: каждая инструкция выдаёт модельке новую тысячу (start + 1000)
+  let replyToken = ''; // токен конца ответа: модель завершает ответ строкой @@END(токен), выдаётся с инструкцией
+  let lastSentText = ''; // последнее отправленное сообщение (не результат) — для авто-повтора при «тихом переезде»
   const conversationTabUrls = new Map();
   const ownKeys = new Set();
   const pageKeys = new Map();
@@ -57,9 +75,9 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
   let uidSeq = 0;
   let outbox = [];
   let quiet = true;
+  let markerSealed = false; // страница сообщила «маркер конца ответа на странице»: приметы покоя при доставке не ждутся
   let armedAt = 0;
   let autoTurns = 0;
-  let delivering = false;
   let pumping = false;
   let abort = null;
   let askResolve = null;
@@ -69,6 +87,12 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
   let responseResolve = null;
   let responseReject = null;
   let responseQuietResolve = null;
+  let manualSends = 0; // сколько своих сообщений реально ушло в чат: карточки и блоки запоминают значение на момент появления — расхождение значит «устарела»
+  let execGrantSends = -1; // грант на запуски текущего обмена: «разрешить всё в этом блоке» на запуске покрывает run и в следующих блоках, пока пользователь не отправит своё сообщение
+  const selfSentTexts = []; // безпробельные тексты последних СВОИХ отправок — чтобы отличить их от сообщений, набранных на странице вручную
+  let hold = false; // автоматика остановлена кнопкой «Остановить», в чат ничего не уходит
+  let fieldWatchSeq = 0; // номер наблюдателя поля ввода: устаревший цикл завершается, когда unsent закрыт
+  let pendingPatch = null; // выбор пользователя, сделанный до того, как настройки прочитались
 
   const emit = () => {
     state.running = pumping;
@@ -81,6 +105,12 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
   };
   const profile = () => state.profiles.find((item) => item.id === state.settings.profileId) ?? null;
   const uid = () => `u${(uidSeq += 1)}`;
+
+  /** Действующая кнопка-якорь подключения: выбор на сессию перекрывает запомненный. */
+  function effectiveAnchor(profileId) {
+    const current = state.profiles.find((item) => item.id === profileId) ?? null;
+    return state.sessionAnchors[profileId] ?? current?.anchorSel ?? '';
+  }
 
   function notice(kind, text) {
     state.notices.push({ uid: uid(), kind, text: String(text).slice(0, 600) });
@@ -112,6 +142,7 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     sleep(400).then(() => {
       memoryDirty = false;
       host.call('store.set', 'memory', memory.serialize()).catch(() => {});
+      host.call('store.set', 'blockStart', String(blockStart)).catch(() => {});
     });
   }
 
@@ -132,12 +163,19 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     });
   }
 
-  const link = createChatLink({ host, agent, sleep });
+  // Журнал доставки: страница-сценарий сообщает, на каком шаге она стоит (ожидание
+  // генерации, якоря, поля ввода, перепечатка) — без этого «почему ничего не уходит»
+  // приходилось разгадывать по молчащей панели. Текущий шаг виден и в шапке панели:
+  // журнал — история, эта строка — то, что происходит прямо сейчас.
+  const link = createChatLink({ host, agent, sleep, log: (message) => { state.deliverStep = message; emit(); journal(message); } });
 
   function configureAgent() {
     const current = profile();
     if (!current) return;
-    host.call('chat.post', JSON.stringify({ t: 'cfg', quietMs: current.quietMs, inputSel: current.inputSel, sendSel: current.sendSel, outputSel: current.outputSel, hideSelectors: current.hideSelectors })).catch(() => {});
+    // Маркер конца ответа один для всех режимов: с инструкцией — персональный с кодом
+    // (тогда без него ответ не считается готовым), без неё — общий @@END (только
+    // ускоритель: модель, которой его не заказывали, вправе его не писать).
+    host.call('chat.post', JSON.stringify({ t: 'cfg', quietMs: current.quietMs, inputSel: current.inputSel, sendSel: current.sendSel, anchorSel: effectiveAnchor(current.id), outputSel: current.outputSel, hideSelectors: current.hideSelectors, endMark: replyToken ? `@@END(${replyToken})` : '@@END', endMarkRequired: Boolean(replyToken) })).catch(() => {});
   }
 
   /** Сообщение страницы чата. Страница недоверенная: каждое поле проверяется. */
@@ -156,6 +194,7 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
         pageKeys.clear();
         armedAt = 0;
         quiet = true;
+        markerSealed = false;
         state.partial = '';
         for (const waiter of waiters.values()) waiter.reject(new HandsError('no_agent', 'страница чата перезагрузилась'));
         waiters.clear();
@@ -170,11 +209,41 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
         }
         break;
       }
-      case 'sent':
+      case 'sent': {
         // Из этого окна ушло сообщение: теперь ждём ответа ИИ.
         armedAt = now();
         state.partial = '';
-        if (!delivering) autoTurns = 0;
+        markerSealed = false; // новый обмен: прежний «ответ готов маркером» больше не действует
+        if (!state.delivering) autoTurns = 0;
+        // Чья отправка: панель сама узнаёт свои тексты (инструкция, результат) — они не
+        // двигают счётчик своих сообщений и не снимают грант на запуски. А сообщение,
+        // набранное пользователем на странице (или отправленное его руками), — чужое: оно
+        // значит «начался новый обмен», и грант на запуски больше не действует.
+        const sentText = typeof message.text === 'string' ? message.text.slice(0, 100000) : '';
+        if (sentText && !selfSentTexts.includes(sentText)) {
+          execGrantSends = -1;
+          manualSends += 1;
+        }
+        break;
+      }
+      case 'moved':
+        // Страница переставила разговор без перезагрузки (так делает GPT при переполнении
+        // контекста): наше сообщение пропало с виду, ответ разобран не будет. Тот же признак
+        // — адрес сменился, наше сообщение исчезло — даёт и ручной переход в другой чат той
+        // же модели, и раньше на него автоматически повторялось последнее сообщение: оно
+        // уезжало в чужой разговор. Теперь автоматика останавливается предохранителем, а
+        // последнее сообщение ложится в карточку «Не отправлено»: «Отправить ещё раз» — если
+        // разговор действительно переехал, «Убрать» — если вы просто переключили чат.
+        if (!lastSentText || state.delivering || hold || state.conversation.active || state.ask) break;
+        journal('чат сменился без перезагрузки страницы — останавливаюсь и жду решения');
+        execGrantSends = -1; // грант на запуски был выдан для прежнего разговора
+        hold = true;
+        state.hold = true;
+        state.unsent = { text: lastSentText, reason: 'страница сменила разговор без перезагрузки — это последнее сообщение, отправить ли его сюда', inserted: false, fieldHasText: false };
+        void watchComposer();
+        notice('warn', 'Страница сменила разговор без перезагрузки. Автоматика остановлена: если разговор переехал — отправьте последнее сообщение из карточки ниже и нажмите «Продолжить»; если вы просто переключили чат — «Убрать» и «Продолжить».');
+        attention();
+        emit();
         break;
       case 'response':
         if (responseResolve && typeof message.text === 'string') {
@@ -191,9 +260,19 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
         break;
       case 'busy':
         quiet = false;
+        markerSealed = false; // страница снова меняется: ответ ещё пишется
+        // Ответ снова пишется: плашка «ИИ начал блок и не закончил» — про паузу,
+        // а не про живой поток. При следующей тишине она придёт заново, если уместна.
+        if (state.partial) {
+          state.partial = '';
+          emit();
+        }
         break;
       case 'quiet':
         quiet = true;
+        // sealed — страница увидела маркер конца ТЕКУЩЕГО ответа: доставка не будет
+        // ждать ни конца генерации, ни кнопки-якоря, модель сама объявила готовность.
+        markerSealed = message.sealed === true;
         state.partial = typeof message.partial === 'string' && armedAt && now() - armedAt <= ARM_TTL ? message.partial.slice(0, 200) : '';
         if (responseQuietResolve) responseQuietResolve();
         emit();
@@ -232,11 +311,18 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
 
     const armed = armedAt > 0 && now() - armedAt <= ARM_TTL;
     const fresh = armed && item.after === true;
-    const entry = { uid: uid(), key, id: '', status: 'history', reason: '', text, steps: [], chain: null, approved: false, allowAll: false, fresh: false, error: '' };
+    // Два ключа: точного содержимого и без пробельных знаков. Сайт при перерисовке
+    // (подсветка синтаксиса, виртуальный список) может чуть менять пробелы — дедупликация
+    // не должна от этого зависеть: выполненный блок второй раз не выполняется.
+    const loose = looseKey(text);
+    const entry = { uid: uid(), key, loose, id: '', status: 'history', reason: '', text, steps: [], chain: null, approved: false, allowAll: false, fresh: false, error: '', sentBefore: manualSends };
     try {
       entry.chain = validateChain(parseBlock(text));
       entry.id = entry.chain.id;
       entry.steps = describeSteps(entry.chain);
+      // Пустой объект без id и steps — это образец записи или упоминание формата,
+      // а не команда: карточку не создаём и ничего не отвечаем.
+      if (entry.steps.length === 0) return;
     } catch (err) {
       entry.error = describeError(err).msg;
       const idMatch = /"id"\s*:\s*("(?:[^"\\]|\\.){0,40}"|\d{1,20})/.exec(text);
@@ -249,13 +335,20 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
       }
     }
 
-    if (item.own === true || ownKeys.has(looseKey(text))) {
+    const idNum = Number(entry.id);
+    if (Number.isInteger(idNum) && idNum > blockStart) {
+      // Номер из блока поднимает счётчик: следующая инструкция выдаст номера выше этого.
+      blockStart = idNum;
+      saveMemorySoon();
+    }
+
+    if (item.own === true || ownKeys.has(loose)) {
       entry.status = 'own';
       entry.reason = 'Блок из вашего сообщения — сам он не выполняется.';
-    } else if (memory.has(key)) {
+    } else if (memory.has(key) || memory.has(loose)) {
       entry.status = 'duplicate';
       entry.reason = 'Точно такой блок уже выполнялся.';
-      if (fresh) {
+      if (fresh && !hold) {
         // ИИ ждёт ответа: сообщаем, почему блок не выполнен.
         outbox.push(formatFailure(entry.id, 'duplicate', 'блок с точно таким содержимым уже выполнялся; чтобы выполнить ещё раз, измени id'));
       }
@@ -264,16 +357,32 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
       entry.reason = 'Блок был на странице до отправки сообщения из этого окна.';
     } else if (!entry.chain) {
       entry.fresh = true;
+      state.cycleStarted = true; // обмен начался: дальше кнопка «Остановить» доступна
       entry.status = 'invalid';
       memory.add(key);
+      memory.add(loose);
       saveMemorySoon();
-      outbox.push(formatFailure(entry.id, 'bad_block', entry.error));
-      journal(`блок ${entry.id || '?'}: неверный — ${entry.error}`);
+      if (hold) {
+        entry.reason = 'Автоматика остановлена: блок неверный, в чат ничего не отправлено.';
+      } else {
+        outbox.push(formatFailure(entry.id, 'bad_block', entry.error));
+        journal(`блок ${entry.id || '?'}: неверный — ${entry.error}`);
+      }
     } else {
       entry.fresh = true;
+      state.cycleStarted = true; // обмен начался: дальше кнопка «Остановить» доступна
       memory.add(key);
+      memory.add(loose);
       saveMemorySoon();
-      if (needsBlockApproval(state.settings.mode)) {
+      if (hold) {
+        // «Остановить» — предохранитель: пока пользователь его не снимет, новые
+        // команды от ИИ не выполняются и в чат ничего не отправляется. Блок виден
+        // карточкой и ждёт ручного запуска или кнопки «Продолжить».
+        entry.status = 'stopped';
+        entry.reason = 'Автоматика остановлена «Стоп»: блок не выполняется и в чат ничего не отправляется. Запустите вручную или нажмите «Продолжить».';
+        journal(`блок ${entry.id || '?'}: пришёл при остановленной автоматике — ждёт ручного решения`);
+        notice('info', 'Пришёл новый блок от ИИ — автоматика остановлена: ничего не выполняется и не отправляется.');
+      } else if (needsBlockApproval(state.settings.mode)) {
         entry.status = 'waiting';
         entry.reason = 'Ждёт вашего решения.';
         attention();
@@ -296,13 +405,28 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
       if (abort?.signal.aborted) throw new HandsError('stopped', 'остановлено пользователем');
       const grants = { block: entry.approved, all: entry.allowAll };
       const mode = state.hello.networkRoot ? 'semi' : state.settings.mode;
+      // Грант на запуски обмена: «разрешить всё в этом блоке» на запуске программы покрывает
+      // запуски и в СЛЕДУЮЩИХ блоках. Протокол приносит каждую команду отдельным блоком
+      // («написал блок — жди ответа»), поэтому грант строго в пределах блока не отличался бы
+      // от одиночного «Разрешить» — и подтверждать приходилось каждый блок. Действует до
+      // следующего СВОЕГО сообщения в чат (manualSends меняется) и снимается «Остановить»;
+      // с правами администратора каждый запуск, как и раньше, спрашивается отдельно.
+      const runGrant = action.risk === 'exec' && !action.secret && !state.hello.elevated && manualSends === execGrantSends;
       // В сетевой папке подтверждается каждая запись/замена/удаление отдельно;
       // подтверждение всего блока не должно превращаться в разрешение на пачку операций.
-      const verdict = state.hello.networkRoot && ['write', 'delete'].includes(action.risk)
-        ? 'ask'
-        : decide(mode, { ...action, origin, elevated: state.hello.elevated, hostAsks: state.hello.runPolicy === 'ask' && !state.hello.fullTrust }, grants);
-      if (verdict === 'allow') return;
+      const verdict = runGrant
+        ? 'allow'
+        : state.hello.networkRoot && ['write', 'delete'].includes(action.risk)
+          ? 'ask'
+          : decide(mode, { ...action, origin, elevated: state.hello.elevated, hostAsks: state.hello.runPolicy === 'ask' && !state.hello.fullTrust }, grants);
+      if (verdict === 'allow') {
+        // Отметка для хоста: действие покрыто грантом («Выполнить», «разрешить всё в этом
+        // блоке» или грант на запуски обмена), а не правилом режима. Для запуска программ
+        // хост по ней не показывает своё окно Windows — согласие уже дано в панели (Б-7 ТЗ).
+        return Boolean(grants.block || grants.all || runGrant);
+      }
       const canAll = action.risk !== 'url' && !action.secret && !(state.hello.networkRoot && ['write', 'delete'].includes(action.risk));
+      const sentBefore = manualSends;
       const choice = await new Promise((resolve) => {
         askResolve = resolve;
         state.ask = { uid: uid(), entryUid: entry.uid, action: { risk: action.risk, cmd: action.cmd, paths: [...action.paths], detail: action.detail ?? '', secret: Boolean(action.secret) }, origin, canAll };
@@ -312,12 +436,26 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
       askResolve = null;
       state.ask = null;
       emit();
-      if (choice === 'approve') return;
+      // Одиночное «Разрешить» — согласие на одно действие: хост покажет своё окно Windows
+      // (второе, независимое подтверждение, Б-7 ТЗ). «Разрешить всё в этом блоке» — грант
+      // на блок: отметка идёт и этому действию, и всем следующим в этом блоке. Для запуска
+      // программ грант шире: он покрывает запуски и в следующих блоках, пока вы не отправите
+      // в чат своё сообщение (см. runGrant выше).
+      if (choice === 'approve') return false;
       if (choice === 'approve-all' && canAll) {
         entry.allowAll = true;
-        return;
+        if (action.risk === 'exec' && !state.hello.elevated) execGrantSends = manualSends;
+        return true;
       }
       if (choice === 'stop') throw new HandsError('stopped', 'остановлено пользователем');
+      if (manualSends !== sentBefore) {
+        // Пока карточка ждала решения, пользователь отправил ИИ своё сообщение: отказ —
+        // уже не ответ на её вопрос, и ошибка отказа не должна уезжать в чат мимо него.
+        // Тихая отмена шага: карточка закрывается, в чат не уходит ничего.
+        notice('warn', 'Действие отменено без отправки в чат: пока карточка ждала решения, вы отправили ИИ своё сообщение.');
+        journal(`блок ${entry.id || '?'}: отказ карточки после своего сообщения — в чат не отправлено`);
+        throw new HandsError('stopped', 'остановлено пользователем');
+      }
       journal(`блок ${entry.id || '?'}: отказано — ${action.cmd} ${action.paths.join(' ')}`);
       throw new HandsError('denied', 'пользователь не разрешил это действие');
     };
@@ -355,7 +493,10 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
         },
       });
       entry.status = result.ok ? 'done' : 'failed';
-      outbox.push(formatResult(result, { maxChars: profile().maxChars }));
+      // Предел длины результата у formatResult свой (внутренний запасной): в настройках
+      // его нет — обрезать ответ по числу, выбранному вслепую, вреднее, чем отправить
+      // подлиннее; модели читают большие файлы частями.
+      outbox.push(formatResult(result));
       journal(`блок ${entry.id || '?'}: ${result.ok ? 'выполнен' : `ошибка на шаге ${result.steps.find((step) => step.ok === false)?.n ?? '?'}`}`);
     } catch (err) {
       const detail = describeError(err);
@@ -400,6 +541,8 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
       return;
     }
     autoTurns = 0;
+    hold = false;
+    state.hold = false;
     entry.approved = true;
     entry.allowAll = false;
     entry.status = 'queued';
@@ -409,6 +552,7 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
       step.record = null;
     }
     memory.add(entry.key);
+    memory.add(entry.loose);
     saveMemorySoon();
     emit();
     pump();
@@ -419,6 +563,16 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     const entry = state.entries.find((item) => item.uid === entryUid);
     if (!entry || entry.status !== 'waiting') return;
     autoTurns = 0;
+    if (manualSends !== entry.sentBefore) {
+      // Пока блок ждал решения, пользователь отправил своё сообщение: отказ — не ответ
+      // ИИ, и ошибка отказа не должна уезжать в чат мимо него. Тихая отмена.
+      entry.status = 'stopped';
+      entry.reason = 'Блок отклонён после вашего сообщения ИИ — в чат ничего не отправлено.';
+      notice('warn', 'Блок отклонён без отправки в чат: пока он ждал решения, вы отправили ИИ своё сообщение.');
+      journal(`блок ${entry.id || '?'}: отклонён после своего сообщения — в чат не отправлено`);
+      emit();
+      return;
+    }
     entry.status = 'rejected';
     entry.reason = 'Вы отклонили этот блок.';
     outbox.push(formatFailure(entry.id, 'rejected', 'пользователь отклонил этот блок целиком'));
@@ -428,9 +582,12 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     tryDeliver();
   }
 
-  /** «Стоп»: прервать всё; в чат ничего не отправляется. */
+  /** «Остановить»: прервать всё; в чат ничего не отправляется. */
   async function stop() {
     autoTurns = 0;
+    hold = true;
+    state.hold = true;
+    execGrantSends = -1; // грант на запуски обмена снимается остановкой
     outbox = [];
     fallbackSeq += 1;
     for (const entry of state.entries) {
@@ -455,6 +612,44 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     }
   }
 
+  /** Снять остановку: автоматика снова работает (остановленные блоки остаются ждать ручного запуска).
+   * Перед снятием — зачистка: всё, что стоит на странице прямо сейчас, помечается увиденным.
+   * Скан страницы в спящей вкладке тормозит, и блок, появившийся при остановленной
+   * автоматике, мог остаться не замеченным — после снятия он был бы выполнен как свежий
+   * ответ ИИ. Снимок закрывает эту гонку: пропущенные блоки больше не выполняются сами,
+   * истинная картина возвращается в чат вашим сообщением. */
+  async function resume() {
+    if (!hold) return;
+    journal('снятие предохранителя: помечаю блоки, видимые на странице');
+    try {
+      const swept = await agent('sweep');
+      if (swept && Array.isArray(swept.list)) {
+        let marked = 0;
+        for (const text of swept.list) {
+          if (typeof text !== 'string' || !text || text.length > MAX_BLOCK_CHARS) continue;
+          const key = blockKey(text);
+          if (memory.has(key) || memory.has(looseKey(text))) continue;
+          memory.add(key);
+          memory.add(looseKey(text));
+          pageKeys.set(key, Infinity);
+          marked += 1;
+        }
+        if (marked) {
+          saveMemorySoon();
+          journal(`снятие предохранителя: блоков на странице помечено увиденными: ${marked}`);
+        }
+      }
+    } catch {
+      // страницу проверить не удалось (перезагружается, агент не отвечает) — снимаем как обычно
+      journal('снятие предохранителя: страницу проверить не удалось');
+    }
+    hold = false;
+    state.hold = false;
+    notice('info', 'Автоматика снова работает.');
+    emit();
+    tryDeliver();
+  }
+
   // ───────────── доставка ─────────────
 
   // Если страница так и не «затихла» (на ней что-то постоянно меняется), результат
@@ -473,42 +668,92 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
 
   /** Отправить накопленные результаты одним сообщением, когда всё готово и страница затихла. */
   async function tryDeliver(force = false) {
-    if (delivering || pumping || !outbox.length) return;
+    if (state.delivering || pumping || hold) return;
     if (!force && (!quiet || unresolved())) return;
+    if (!outbox.length) return;
     const text = outbox.join('\n');
     outbox = [];
     fallbackSeq += 1;
-    await sendText(text, { isResult: true });
+    await sendText(text, { isResult: true, sealed: markerSealed });
   }
 
-  async function sendText(text, { isResult = false } = {}) {
-    if (delivering) {
+  // Набранный пользователем текст в поле чата — «торможение»: доставка вставляет и
+  // отправляет только в пустое поле. Кнопки неотправленного текста подстраиваются:
+  // пока поле занято, панель показывает «Отправить вместе с текстом» и «Отправить
+  // только команду». Поле перечитывается, пока висит неотправленный текст.
+  const hasContent = (text) => /[^\s\u00a0\u200b\ufeff]/.test(String(text ?? ''));
+  const stripText = (text) => String(text ?? '').replace(/[\s\u00a0\u200b\ufeff]+/g, '');
+  async function watchComposer() {
+    const run = (fieldWatchSeq += 1);
+    while (run === fieldWatchSeq && state.unsent) {
+      let busy = false;
+      try {
+        const probe = await agent('read');
+        busy = hasContent(probe.text);
+      } catch {
+        // страница не отвечает: считаем поле пустым, кнопки — прежние
+      }
+      if (state.unsent && state.unsent.fieldHasText !== busy) {
+        state.unsent.fieldHasText = busy;
+        emit();
+      }
+      await sleep(1500);
+    }
+  }
+
+  async function sendText(text, { isResult = false, force = false, sealed = false } = {}) {
+    if (state.delivering) {
       notice('error', 'Предыдущая отправка ещё не закончилась — попробуйте через пару секунд.');
       return false;
     }
-    delivering = true;
+    state.delivering = true;
+    state.deliverStep = 'отправка: готовлю страницу';
+    markerSealed = false; // sealed учтён в этой доставке; следующий обмен решает сам
     emit();
+    // Свой текст запоминается ДО доставки: «сообщение ушло» приходит от страницы посреди
+    // доставки, и к этому моменту текст уже должен числиться своим.
+    selfSentTexts.push(stripText(text));
+    if (selfSentTexts.length > 8) selfSentTexts.shift();
     // Блоки внутри отправляемого текста (например, образец в инструкции) — наши собственные.
     for (const block of scanBlocks(text)) {
       if (block.complete) ownKeys.add(looseKey(block.json));
     }
     let outcome;
     try {
-      outcome = await link.deliver(text, { profile: profile() });
+      // Якорь отдаётся доставке вместе с профилем: сессионный выбор перекрывает запомненный.
+      // force — «Отправить только команду»: занятое поле очищается, команда вставляется в пустое.
+      // Предохранитель: обычная доставка заканчивается за две минуты с запасом (ожидания 90 с
+      // плюс вставка и отправка). Если она не завершилась — значит, завис запрос к хосту или
+      // странице: без этого предохранителя вис был бы вечным и немым («после клика тишина»).
+      outcome = await Promise.race([
+        link.deliver(text, { profile: { ...profile(), anchorSel: effectiveAnchor(state.settings.profileId) }, force, sealed }),
+        sleep(DELIVER_TIMEOUT_MS).then(() => ({ ok: false, reason: 'delivery_timeout', message: `доставка не завершилась за ${Math.round(DELIVER_TIMEOUT_MS / 1000)} секунд — прервана предохранителем (перезапустите ChatHands, если повторится)`, inserted: false })),
+      ]);
     } catch (err) {
       outcome = { ok: false, reason: 'internal', message: describeError(err).msg };
     }
-    delivering = false;
+    state.delivering = false;
+    state.deliverStep = '';
     if (outcome.ok && outcome.sent) {
       armedAt = now();
+      // Страница сама замечает отправку по опустевшему после нажатия полю, но на
+      // некоторых сайтах (например, Gemini) поле опустевает позже четырёх секунд —
+      // вооружаем ожидание ответа со стороны панели; если страница уже успела —
+      // это поручение ничего не меняет.
+      agent('armSent', { text }).catch(() => {});
+      if (!isResult) {
+        lastSentText = text; // пригодится, если страница сменит разговор без перезагрузки
+        manualSends += 1; // своё сообщение ушло: карточки подтверждения, появившиеся раньше, устарели
+      }
       if (isResult) autoTurns += 1;
       journal(isResult ? 'результат отправлен в чат' : 'сообщение отправлено в чат');
     } else if (outcome.ok) {
       notice('info', 'Текст вставлен в поле чата — отправьте его сами.');
     } else {
-      state.unsent = { text, reason: outcome.message ?? 'не удалось доставить текст', inserted: Boolean(outcome.inserted) };
+      state.unsent = { text, reason: outcome.message ?? 'не удалось доставить текст', inserted: Boolean(outcome.inserted), fieldHasText: false };
       journal(`не доставлено: ${outcome.message ?? outcome.reason}`);
       attention();
+      void watchComposer(); // первый замер поля — сразу, дальше раз в полторы секунды
     }
     emit();
     // Пока шла отправка, могли накопиться новые результаты.
@@ -516,30 +761,49 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     return Boolean(outcome.ok);
   }
 
-  /** Не отправленный текст: отправить ещё раз. */
+  /** Не отправленный текст: отправить ещё раз. Если в поле набран текст, он
+   * заменяется командой (сначала поле очищается) — иначе доставка снова наткнулась
+   * бы на занятое поле и не удалась. */
   async function resendUnsent() {
     if (!state.unsent) return;
-    const { text } = state.unsent;
+    const { text, fieldHasText } = state.unsent;
     state.unsent = null;
+    fieldWatchSeq += 1; // наблюдатель поля больше не нужен
     emit();
-    await sendText(text, { isResult: true });
+    await sendText(text, { isResult: true, force: fieldHasText === true });
   }
 
-  /** Не отправленный текст: дописать к тому, что уже есть в поле ввода. */
+  /** Не отправленный текст: дописать к тому, что уже есть в поле ввода, и отправить
+   * сообщение целиком (клик по кнопке «Отправить вместе с текстом» — и есть приказ
+   * «отправить»). Не вышло отправить — текст остаётся в поле, отправляет пользователь. */
   async function appendUnsent() {
     if (!state.unsent) return;
-    const outcome = await link.append(state.unsent.text);
-    if (outcome.ok) {
-      state.unsent = null;
-      notice('info', 'Текст дописан в поле чата — отправьте его сами.');
+    let outcome;
+    try {
+      outcome = await link.append(state.unsent.text, { profile: profile() });
+    } catch (err) {
+      outcome = { ok: false, message: describeError(err).msg };
+    }
+    if (!outcome.ok) {
+      notice('error', outcome.message ?? 'не удалось дописать текст в поле ввода');
+      emit();
+      return;
+    }
+    state.unsent = null;
+    fieldWatchSeq += 1; // наблюдатель поля больше не нужен
+    if (outcome.sent) {
+      // Страница может опоздать с собственным «сообщение ушло» — вооружаем ожидание ответа.
+      agent('armSent', {}).catch(() => {});
+      journal('дописанный текст отправлен в чат');
     } else {
-      notice('error', outcome.message);
+      notice('warn', 'Текст дописан в поле чата, но отправить не удалось — отправьте его сами.');
     }
     emit();
   }
 
   function dropUnsent() {
     state.unsent = null;
+    fieldWatchSeq += 1; // наблюдатель поля больше не нужен
     emit();
   }
 
@@ -552,8 +816,23 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
   function sendPrompt(kind) {
     if (!profile()) { notice('warn', 'Сначала выберите подключение к ИИ.'); return Promise.resolve(false); }
     autoTurns = 0;
+    hold = false;
+    state.hold = false;
     const lang = state.settings.lang;
-    const text = kind === 'reminder' ? buildReminderPrompt({ lang }) : kind === 'partial' ? buildPartialPrompt({ lang }) : buildStartPrompt({ lang, runPolicy: state.hello.runPolicy });
+    let startId;
+    if (kind === 'start') {
+      // Новая сессия нумерации: модели начинают с этой тысячи номеров, а не с 1 —
+      // новые блоки «1» и «2» больше не совпадают по содержимому с выполненными ранее
+      // (память дубликатов постоянна, ключ — точное содержимое блока вместе с id).
+      blockStart += 1000;
+      saveMemorySoon();
+      startId = blockStart;
+      // Новый токен конца ответа на каждую инструкцию: маркеры прошлых сессий на той
+      // же странице не считаются сигналом готовности.
+      replyToken = Math.random().toString(36).slice(2, 8);
+      configureAgent();
+    }
+    const text = kind === 'reminder' ? buildReminderPrompt({ lang, token: replyToken }) : kind === 'partial' ? buildPartialPrompt({ lang }) : buildStartPrompt({ lang, runPolicy: state.hello.runPolicy, startId, token: replyToken });
     if (kind === 'partial') state.partial = '';
     if (kind === 'start' && !state.settings.introDone) updateSettings({ introDone: true });
     return sendText(text);
@@ -562,6 +841,8 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
   /** Заготовка пользователя или любой другой текст. */
   function sendCustom(text) {
     autoTurns = 0;
+    hold = false;
+    state.hold = false;
     if (typeof text !== 'string' || !text.trim()) return Promise.resolve(false);
     return sendText(text.slice(0, 100000));
   }
@@ -577,11 +858,15 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     const samePage = state.chat.agent && (previousId === target.id || state.chat.url === targetUrl);
     state.settings.profileId = target.id;
     await save('settings', JSON.stringify(state.settings));
+    // Диалог работает по паре @@REPLY … @@END без кода. Токен от последней инструкции
+    // задач здесь чужой: страница, где до этого шли задачи, ещё хранит @@END(код) прошлых
+    // ответов, и агент принимал бы их за конец диалоговой реплики — молча теряя ответ.
+    replyToken = '';
     if (!samePage) {
       state.chat.agent = false;
       state.chat.error = '';
       emit();
-      await host.call('chat.open', targetUrl, target.userAgent);
+      await host.call('chat.open', targetUrl);
     } else configureAgent();
     // Агент говорит hello рано — сразу после разбора DOM, — но UI чата (поле ввода, кнопка
     // отправки) может ещё рисоваться фреймворком. Ждём не только hello, но и prepare.found:
@@ -621,7 +906,7 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
         responseQuietResolve = null;
         callback(value);
       };
-      const timeout = setTimeout(() => finish(reject, new HandsError('response_timeout', 'ответ не найден за 15 минут: проверьте CSS-селектор ответов в настройках подключения')), 15 * 60 * 1000);
+      const timeout = setTimeout(() => finish(reject, new HandsError('response_timeout', 'ответ не найден за 15 минут: проверьте CSS-селектор ответов в настройках подключения — возможно, сайт изменился')), 15 * 60 * 1000);
       responseResolve = (text) => finish(resolve, text);
       responseReject = (error) => finish(reject, error);
       // Тихий таймаут: страница затихла, но ответ не найден — предупреждаем пользователя.
@@ -643,9 +928,11 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     const lastReply = transcript.length ? transcript[transcript.length - 1] : null;
     const previousFromSpeaker = transcript.filter((item) => item.speaker === speaker).length;
 
+    // В Совете контекст всегда полный: тема, роли и все реплики на каждом ходе — это
+    // спор, где каждая реплика отвечает остальным; финальный ход председателя тоже
+    // полный. Упрощённая подача (только последняя реплика) осталась обычному диалогу.
     const isCouncilFinal = isCouncil && turn === state.conversation.councilDiscussionTurns;
-    const useSimplified = previousFromSpeaker > 0
-      && !(isCouncil && (state.settings.councilFullContext || isCouncilFinal));
+    const useSimplified = previousFromSpeaker > 0 && !isCouncil;
 
     if (useSimplified && lastReply) {
       // Напоминание про маркеры обязательно: без него модель со второго своего хода
@@ -654,31 +941,54 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     }
 
     const fullTranscript = transcript.slice(-12).map((item) => `${item.name}:\n${item.text}`).join('\n\n');
+    // Имена обоих участников: модели видят, с кем говорят, и обращаются друг к другу по имени.
+    const profileById = (id) => state.profiles.find((item) => item.id === id);
+    const nameA = profileById(state.settings.dialogueProfileA)?.name ?? 'Модель 1';
+    const nameB = profileById(state.settings.dialogueProfileB)?.name ?? 'Модель 2';
+    const nameOther = speaker === 'A' ? nameB : nameA;
     if (isCouncil) {
-      const finalTurn = turn === state.conversation.councilDiscussionTurns;
-      const role = finalTurn
-        ? 'Ты — председатель Совета. Сопоставь все позиции и дай итоговый ответ Совета о его склонности по теме. Ясно назови итог, причины и оставшиеся разногласия; не выдумывай голосование или единогласие.'
-        : previousFromSpeaker === 0
-          ? `Ты — участник ${speaker === 'A' ? '1' : '2'} Совета. Независимо оцени тему и сформулируй свою склонность: скорее поддерживаешь, возражаешь или пока не склоняешься; приведи основные причины и уверенность.`
-          : `Ты — участник ${speaker === 'A' ? '1' : '2'} Совета. Продолжи свою позицию, ответь на предыдущие аргументы и уточни причины склонности.`;
+      const roles = state.conversation.councilRoles;
+      const swapAt = state.conversation.councilReplies; // граница смены ролей: половина спора
+      const aDefends = turn < swapAt;
+      const iDefend = (speaker === 'A') === aDefends;
+      const swapped = roles && turn >= swapAt;
+      const phaseTurn = Math.floor((turn - (aDefends ? 0 : swapAt)) / 2);
+      const fairPlay = 'Не хвали собеседника и не соглашайся ради вежливости: согласие — только по конкретному пункту, который ты сам проверил; в остальном ищи слабые места и возражай.';
+      const role = isCouncilFinal
+        ? `Ты — ${target.name}, председатель Совета. Сопоставь все позиции и дай итоговый ответ Совета о его склонности по теме. Ясно назови итог, причины и оставшиеся разногласия; не выдумывай голосование или единогласие; не ищи искусственный компромисс — если одна позиция убедительнее, прямо назови её.`
+        : roles
+          ? iDefend
+            ? phaseTurn === 0
+              ? `Ты — ${target.name}, защитник позиции «за»: аргументированно поддержи её по теме и приведи сильнейшие доводы.${swapped ? ' Роли поменялись: до этого ты был оппонентом — теперь защищаешь.' : ''}`
+              : `Продолжай защищать позицию «за»: ответь на возражения ${nameOther} и приведи новые доводы.`
+            : phaseTurn === 0
+              ? `Ты — ${target.name}, оппонент: возрази ${nameOther} — найди слабые места его позиции и приведи контраргументы.${swapped ? ' Роли поменялись: до этого ты был защитником — теперь оппонируешь.' : ''}`
+              : `Продолжай в роли оппонента: разбери новые доводы защитника и выдвинь свои возражения.`
+          : previousFromSpeaker === 0
+            ? `Ты — ${target.name}, участник Совета. Независимо оцени тему и сформулируй свою склонность: скорее поддерживаешь, возражаешь или пока не склоняешься; приведи основные причины и уверенность.`
+            : `Ты — ${target.name}, участник Совета. Продолжи свою позицию, ответь на предыдущие аргументы и уточни причины склонности.`;
+      const rolesLine = roles
+        ? `Формат: спор двух моделей с противоположными ролями (защита «за» ↔ оппонент) и сменой ролей на середине; ${nameA} подводит итог Совета.`
+        : `Роли: ${nameA} начинает; ${nameB} даёт независимую оценку; ${nameA} подводит итог и формулирует склонность Совета.`;
       return [
         'Ты участвуешь в разовом запросе Совета двух моделей. Это обычное обсуждение, не команда для компьютера.',
         `Тема запроса Совету: ${state.conversation.topic}`,
-        'Роли: Модель 1 начинает; Модель 2 даёт независимую оценку; Модель 1 подводит итог и формулирует склонность Совета.',
-        `Сейчас говорит ${speaker === 'A' ? 'Модель 1' : 'Модель 2'} (${target.name}). ${role}`,
+        rolesLine,
+        `Сейчас говорит ${target.name}. ${role}`,
+        isCouncilFinal ? '' : fairPlay,
         fullTranscript ? `Предыдущие реплики Совета:\n${fullTranscript}` : '',
         'ВАЖНО: первая строка ответа — @@REPLY, последняя — @@END. Между ними — твоя реплика. Ничего вне маркеров.',
         'Не описывай автоматизацию и не выводи блоки команд ChatHands.',
       ].filter(Boolean).join('\n\n');
     }
     const role = speaker === 'A'
-      ? 'Ты — Модель 1. Начни содержательный диалог по теме. Модель 2 будет отвечать тебе по очереди.'
-      : 'Ты — Модель 2. Отвечай на последнее сообщение Модели 1, развивай диалог и задавай следующий вопрос.';
+      ? `Ты — ${target.name}. Начни содержательный диалог по теме. Собеседник — ${nameOther}: он отвечает по очереди. В первом сообщении кратко представься, дальше обращайся к собеседнику по имени.`
+      : `Ты — ${target.name}. Собеседник — ${nameOther}. Отвечай на его последнее сообщение, развивай диалог и задавай следующий вопрос.`;
     return [
       'ChatHands ведёт между тобой и второй моделью последовательный диалог. Это обычное сообщение, не команда для компьютера.',
       `Тема: ${state.conversation.topic}`,
-      'Роли: Модель 1 начинает; Модель 2 отвечает; далее они чередуются. Отвечай отведённую роль и обращайся к собеседнику.',
-      `Сейчас говорит ${speaker === 'A' ? 'Модель 1' : 'Модель 2'} (${target.name}). ${role}`,
+      `Роли: ${nameA} начинает; ${nameB} отвечает; далее они чередуются. Отвечай отведённую роль и обращайся к собеседнику по имени.`,
+      `Сейчас говорит ${target.name}. ${role}`,
       fullTranscript ? `Предыдущие реплики:\n${fullTranscript}` : '',
       'ВАЖНО: первая строка ответа — @@REPLY, последняя — @@END. Между ними — твоя реплика. Ничего вне маркеров.',
       'Не описывай автоматизацию и не выводи блоки команд ChatHands.',
@@ -710,11 +1020,12 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
       notice('info', 'Селектор ответов не задан — будет использован режим маркеров @@REPLY. Модели получат инструкцию оборачивать ответ в маркеры.');
     }
     const run = ++dialogueRun;
-    const councilRepliesA = isCouncil ? state.settings.councilRepliesA : 1;
-    const councilRepliesB = isCouncil ? state.settings.councilRepliesB : 1;
-    const councilDiscussionTurns = councilRepliesA + councilRepliesB;
+    const councilReplies = isCouncil ? state.settings.councilReplies : 1;
+    const councilRoles = isCouncil && state.settings.councilRoles;
+    // Спор: у каждой модели councilReplies реплик (чётное число) — всего 2*V; у Совета ещё итог председателя.
+    const councilDiscussionTurns = councilReplies * 2;
     const maxTurns = isCouncil ? councilDiscussionTurns + 1 : state.settings.dialogueMaxTurns;
-    state.conversation = { active: true, kind: isCouncil ? 'council' : 'dialogue', topic: text, turn: 0, transcript: [], result: '', error: '', councilRepliesA, councilRepliesB, councilDiscussionTurns, maxTurns };
+    state.conversation = { active: true, kind: isCouncil ? 'council' : 'dialogue', topic: text, turn: 0, transcript: [], result: '', error: '', councilReplies, councilRoles, councilDiscussionTurns, maxTurns };
     emit();
     journal(isCouncil ? 'запрос Совета начат' : 'диалог двух моделей начат');
     (async () => {
@@ -726,12 +1037,9 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
             break;
           }
           let speaker = turn % 2 === 0 ? 'A' : 'B';
-          if (isCouncil) {
-            const countA = state.conversation.transcript.filter((item) => item.speaker === 'A').length;
-            const countB = state.conversation.transcript.filter((item) => item.speaker === 'B').length;
-            if (turn === councilDiscussionTurns) speaker = 'A';
-            else if ((speaker === 'A' && countA >= councilRepliesA) || (speaker === 'B' && countB >= councilRepliesB)) speaker = speaker === 'A' ? 'B' : 'A';
-          }
+          // Реплик у моделей поровну (councilReplies чётное), чередование строгое;
+          // последний ход Совета — итог председателя (участник A).
+          if (isCouncil && turn === councilDiscussionTurns) speaker = 'A';
           const target = speaker === 'A' ? first : second;
           if (turn > 0) await sleep(state.settings.dialoguePauseSeconds * 1000);
           if (run !== dialogueRun || !state.conversation.active) break;
@@ -795,6 +1103,26 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     emit();
   }
 
+  /** Сброс обсуждения: вкладки моделей забываются, страницы начинаются с нуля. */
+  async function resetConversation() {
+    if (state.conversation.active) { notice('warn', 'Сначала остановите обсуждение.'); return; }
+    dialogueRun += 1;
+    responseReject?.(new HandsError('stopped', 'диалог остановлен'));
+    responseReject = null;
+    responseResolve = null;
+    responseQuietResolve = null;
+    // Вкладки диалогов — сохранённые адреса бесед каждой модели. Сброс забывает их:
+    // следующий обмен откроет начальные страницы, и прежний разговор сайта не
+    // подтянется в новое обсуждение (модель отвечает не на то — частая жалоба).
+    conversationTabUrls.clear();
+    state.conversation = { active: false, kind: state.conversation.kind, topic: '', turn: 0, transcript: [], result: '', error: '', councilReplies: state.settings.councilReplies, councilRoles: state.settings.councilRoles, councilDiscussionTurns: state.settings.councilReplies * 2, maxTurns: state.settings.dialogueMaxTurns };
+    journal('обсуждение сброшено: страницы моделей начнутся с начальных');
+    emit();
+    // Текущая страница сразу уходит на начальную: видно, что контекст обнулён,
+    // а следующее открытие второй модели тоже даст свежий чат.
+    await openChat();
+  }
+
   // ───────────── настройки и окно ─────────────
 
   function clearEntries() {
@@ -823,6 +1151,15 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
 
   async function updateSettings(patch) {
     const before = state.settings;
+    if (!state.ready) {
+      // Настройки ещё читаются: сохранять нельзя — записали бы дефолты поверх
+      // сохранённых (так можно остаться без заготовок и подключений). Выбор
+      // запоминается и применяется сразу после чтения настроек.
+      pendingPatch = { ...(pendingPatch ?? {}), ...patch };
+      state.settings = normalizeSettings({ ...before, ...patch }); // мгновенный отклик в интерфейсе
+      emit();
+      return;
+    }
     state.settings = normalizeSettings({ ...before, ...patch });
     emit();
     await save('settings', JSON.stringify(state.settings));
@@ -843,7 +1180,7 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     await save('settings', JSON.stringify(state.settings));
     const after = profile();
     // Адрес текущего подключения изменился — страница чата переходит на новый.
-    if (!before || before.id !== after.id || before.url !== after.url || before.userAgent !== after.userAgent) {
+    if (!before || before.id !== after.id || before.url !== after.url) {
       if (state.settings.autoClearOnProfileChange) clearEntries();
       await openChat();
     } else configureAgent();
@@ -869,7 +1206,7 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     emit();
     if (!current) return;
     try {
-      await host.call('chat.open', current.url, current.userAgent);
+      await host.call('chat.open', current.url);
     } catch (err) {
       state.chat.error = describeError(err).msg;
       emit();
@@ -878,6 +1215,26 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
 
   function navigate(action) {
     host.call('chat.nav', action).catch((err) => notice('error', describeError(err).msg));
+  }
+
+  /** Открыть в вкладке чата адрес из строки адреса панели (скопировать текущий,
+   * заменить другим и перейти — так пробуют модели на HuggingFace и делятся сессиями). */
+  async function openAddress(raw) {
+    const url = String(raw ?? '').trim();
+    if (!isChatUrl(url)) {
+      notice('warn', 'Адрес должен начинаться с http:// или https:// и не содержать пробелов.');
+      return false;
+    }
+    state.chat.error = '';
+    emit();
+    try {
+      await host.call('chat.open', url);
+      return true;
+    } catch (err) {
+      state.chat.error = describeError(err).msg;
+      emit();
+      return false;
+    }
   }
 
   async function chooseWorkspace() {
@@ -930,36 +1287,90 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     // Открываем HTML в системном браузере через хост.
     const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     const isCouncil = conv.kind === 'council';
-    const turns = conv.transcript.map((item) => {
-      const isFinal = isCouncil && item.turn === conv.councilDiscussionTurns + 1;
-      const bg = isFinal ? '#eef3ff' : item.speaker === 'A' ? '#e8f0fe' : '#fdeaea';
-      const border = isFinal ? '#526f98' : item.speaker === 'A' ? '#7a9ec4' : '#c47a7a';
-      return `<div style="background:${bg};border-left:3px solid ${border};border-radius:6px;padding:6px 10px;margin-bottom:4px"><div style="font-size:12px;font-weight:700;color:#667">${esc(item.name)}${isFinal ? ' · председатель' : ''}</div><pre style="margin:2px 0 0;font:14px/1.5 inherit;white-space:pre-wrap;overflow-wrap:anywhere">${esc(item.text)}</pre></div>`;
-    }).join('\n');
+    // Итоговая реплика председателя — это conv.result: она уже показана блоком «Итог Совета»
+    // в начале страницы, поэтому в ленте обсуждения её не дублируем.
+    const turns = conv.transcript
+      .filter((item) => !(isCouncil && item.turn === conv.councilDiscussionTurns + 1))
+      .map((item) => {
+        const bg = item.speaker === 'A' ? '#e8f0fe' : '#fdeaea';
+        const border = item.speaker === 'A' ? '#7a9ec4' : '#c47a7a';
+        return `<div style="background:${bg};border-left:3px solid ${border};border-radius:6px;padding:6px 10px;margin-bottom:4px"><div style="font-size:12px;font-weight:700;color:#667">${esc(item.name)}</div><pre style="margin:2px 0 0;font:14px/1.5 inherit;white-space:pre-wrap;overflow-wrap:anywhere">${esc(item.text)}</pre></div>`;
+      }).join('\n');
     const resultBlock = conv.result ? `<div style="background:#eef3ff;border:2px solid #526f98;border-radius:8px;padding:10px;margin:8px 0"><div style="font-weight:700;color:#526f98">Итог Совета</div><pre style="font:14px/1.5 inherit;white-space:pre-wrap">${esc(conv.result)}</pre></div>` : '';
     const html = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(isCouncil ? 'Совет' : 'Диалог')} — ChatHands</title><style>body{font:15px/1.5 "Segoe UI",system-ui,sans-serif;color:#1a1a2e;background:#f0f2f5;padding:16px;max-width:800px;margin:0 auto}h1{font-size:20px;margin:0 0 4px}.topic{color:#667;margin-bottom:12px}</style></head><body><h1>${esc(isCouncil ? 'Запрос Совету' : 'Общение двух моделей')}</h1><div class="topic">${esc(conv.topic)}</div>${resultBlock}${turns}${conv.error ? `<div style="color:#a61b1b;margin-top:8px">${esc(conv.error)}</div>` : ''}</body></html>`;
     host.call('app.view', html).catch((err) => notice('error', describeError(err).msg));
   }
 
   let pickerField = '';
-  function pickAnchor() {
+  let pickerMode = 'session';
+  let pickerRemember = false;
+  let pickerSeq = 0;
+  /**
+   * Выбор кнопки-якоря или скрываемого элемента кликом на странице чата.
+   * @param {{mode?: 'session'|'editor', remember?: boolean, field?: 'anchorSel'|'hideSelectors'}} [options]
+   *   session — выбор действует до конца сессии (якорь) или запоминается в подключении
+   *   (скрываемые элементы); remember=true ещё и запоминает якорь в подключении.
+   *   editor — результат уходит в state.pickerResult, панель переносит его в черновик
+   *   редактора; сохранение — кнопкой «Сохранить».
+   */
+  function pickAnchor(options = {}) {
+    const mode = options.mode === 'editor' ? 'editor' : 'session';
+    const remember = options.remember === true;
+    const field = options.field === 'hideSelectors' ? 'hideSelectors' : 'anchorSel';
     if (!state.chat.agent) { notice('warn', 'Сначала откройте страницу чата выбранной модели.'); return; }
-    if (state.conversation.active) { notice('warn', 'Остановите диалог перед выбором кнопки-якоря.'); return; }
+    if (state.conversation.active) { notice('warn', 'Остановите диалог перед выбором элемента.'); return; }
     if (pickerField) { notice('warn', 'Уже идёт выбор. Нажмите Esc на странице чата для отмены.'); return; }
-    pickerField = 'sendSel';
-    agent('pickStart', { field: 'sendSel' }).catch(() => {
+    // В редакторе якорь должен выбираться на странице того сайта, что в черновике: селектор
+    // с чужого сайта в сохранённом подключении не сработает.
+    if (mode === 'editor' && typeof options.url === 'string' && options.url.trim() && state.chat.url) {
+      try {
+        if (new URL(state.chat.url).origin !== new URL(options.url.trim()).origin) {
+          notice('warn', field === 'hideSelectors'
+            ? 'Откройте страницу этого подключения во встроенном браузере и выбирайте скрываемый элемент на ней: селектор должен быть со страницы того же сайта.'
+            : 'Откройте страницу этого подключения во встроенном браузере и выбирайте кнопку-якорь на ней: селектор должен быть со страницы того же сайта.');
+          return;
+        }
+      } catch {
+        // Кривой адрес черновика — проверку сделать нельзя, выбор не запрещаем.
+      }
+    }
+    pickerField = field;
+    pickerMode = mode;
+    pickerRemember = remember;
+    state.picking = pickerField;
+    emit();
+    agent('pickStart', { field: pickerField }).catch(() => {
       pickerField = '';
+      state.picking = '';
       notice('error', 'Не удалось запустить выбор — страница чата не ответила.');
       emit();
     });
-    notice('info', 'Кликните кнопку отправки на странице чата. Она станет якорем — индикатором завершения ответа. Esc — отмена.');
+    notice('info', mode === 'editor'
+      ? pickerField === 'hideSelectors'
+        ? 'Кликните элемент, который надо скрыть на странице чата — селектор допишется в поле редактора: динамические части класса отсекаются, остаётся стабильная. Esc — отмена.'
+        : 'Кликните кнопку-якорь на странице чата — селектор попадёт в поле редактора. Якорь — кнопка, видимая при пустом поле, когда модель молчит (обычно голосового набора, иногда отправки). Esc — отмена.'
+      : pickerField === 'hideSelectors'
+        ? 'Кликните элемент на странице чата, который надо скрыть, — он запомнится для этого подключения. Якорь тут ни при чём: так убирают баннеры и панели, мешающие работе. Esc — отмена.'
+        : remember
+          ? 'Кликните кнопку-якорь на странице чата: она станет индикатором завершения ответа и будет запомнена. Якорь — кнопка, видимая при пустом поле, когда модель молчит (обычно голосового набора, иногда отправки). Esc — отмена.'
+          : 'Кликните кнопку-якорь на странице чата — она станет индикатором завершения ответа до конца сессии. Якорь — кнопка, видимая при пустом поле, когда модель молчит (обычно голосового набора, иногда отправки). Esc — отмена.');
     emit();
   }
 
   function handlePickerResult(field, selector) {
     pickerField = '';
+    state.picking = '';
     if (!selector) {
       notice('info', 'Выбор отменён.');
+      emit();
+      return;
+    }
+    journal(`picker-result: field=${field} mode=${pickerMode} selector=${selector}`);
+    if (pickerMode === 'editor') {
+      // В редакторе ничего не сохраняется само: панель положит селектор в черновик,
+      // и он сохранится только по «Сохранить».
+      state.pickerResult = { field, selector, seq: (pickerSeq += 1) };
+      notice('info', field === 'hideSelectors' ? 'Элемент выбран — проверьте поле в редакторе и нажмите «Сохранить».' : 'Кнопка-якорь выбрана — проверьте поле в редакторе и нажмите «Сохранить».');
       emit();
       return;
     }
@@ -970,16 +1381,50 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
       emit();
       return;
     }
-    journal(`picker-result: field=${field} selector=${selector} profile=${current.id}`);
-    const list = state.profiles.map((p) => p.id === current.id ? { ...p, [field]: selector } : p);
-    saveProfiles(list).then(() => {
-      notice('info', `Кнопка-якорь выбрана: ${selector}`);
-      emit();
-    }).catch((err) => {
-      // saveProfiles может выбросить из-за openChat — но селектор уже сохранён в state.profiles.
-      journal(`picker-result: сохранён, но openChat ошибся: ${describeError(err).msg}`);
-      notice('info', `Кнопка-якорь выбрана: ${selector}`);
-      emit();
+    if (field === 'hideSelectors') {
+      // Скрываемые элементы запоминаются в подключении сразу: список растёт по клику,
+      // повторный выбор того же элемента его не дублирует.
+      const list = current.hideSelectors ? current.hideSelectors.split(',').map((item) => item.trim()).filter(Boolean) : [];
+      if (list.includes(selector)) {
+        notice('info', 'Этот элемент уже скрыт на данном подключении.');
+        emit();
+        return;
+      }
+      list.push(selector);
+      saveProfiles(state.profiles.map((p) => (p.id === current.id ? { ...p, hideSelectors: list.join(', ') } : p))).then(() => {
+        notice('info', `Элемент будет скрываться на этом подключении: ${selector}`);
+        emit();
+      }).catch((err) => {
+        journal(`picker-result: скрытие не сохранено: ${describeError(err).msg}`);
+        notice('error', `Не удалось сохранить скрытие элемента: ${describeError(err).msg}`);
+        emit();
+      });
+      return;
+    }
+    // Сначала сессия: работает сразу, даже если «Запомнить» не отмечено.
+    state.sessionAnchors = { ...state.sessionAnchors, [current.id]: selector };
+    const saved = pickerRemember
+      ? saveProfiles(state.profiles.map((p) => p.id === current.id ? { ...p, anchorSel: selector } : p)).then(() => {
+          notice('info', `Кнопка-якорь выбрана и запомнена: ${selector}`);
+          emit();
+        }).catch((err) => {
+          // saveProfiles может выбросить из-за openChat — но селектор уже сохранён в state.profiles.
+          journal(`picker-result: сохранён, но openChat ошибся: ${describeError(err).msg}`);
+          notice('info', `Кнопка-якорь выбрана и запомнена: ${selector}`);
+          emit();
+        })
+      : Promise.resolve(configureAgent()).then(() => {
+          notice('info', `Кнопка-якорь выбрана на сессию: ${selector}`);
+          emit();
+        });
+    // Проверка сразу после выбора: пользователь кликнул по кнопке, значит она была на
+    // странице. Если она не видна или неактивна — выбрана «не та» кнопка (например, во
+    // время генерации): предупреждаем сразу, а не при первой сбойной отправке.
+    void saved.then(() => agent('anchorReady', { sel: selector }).catch(() => null)).then((anchor) => {
+      if (anchor && anchor.ok && anchor.has && anchor.ready === false) {
+        notice('warn', 'Выбранная кнопка сейчас не видна или не активна. Якорь должен быть кнопкой, которая видна и активна при ПУСТОМ поле, когда модель молчит (обычно кнопка голосового набора, иногда отправки): по ней видно, что модель ответила и ждёт ввода. Проверьте выбор.');
+        emit();
+      }
     });
   }
 
@@ -1014,6 +1459,13 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
       state.hello = { version, ahk, os, root, runPolicy, dataDir, elevated: elevated === '1', networkRoot: networkRoot === '1', fullTrust: fullTrust === '1' };
       const read = async (key) => (await host.call('store.get', key))[0];
       state.settings = parseSettings(await read('settings'));
+      const restoredProfileId = state.settings.profileId; // что было в сохранённых настройках
+      if (pendingPatch) {
+        // Выбор, сделанный до конца чтения, применяется поверх прочитанного — и
+        // сброс «profileId = пусто» ниже его не затирает.
+        state.settings = normalizeSettings({ ...state.settings, ...pendingPatch });
+        pendingPatch = null;
+      }
       try {
         state.profiles = normalizeProfiles(JSON.parse(await read('profiles')));
       } catch {
@@ -1025,9 +1477,13 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
         state.prompts = [];
       }
       memory.load(await read('memory'));
+      blockStart = Math.max(0, Math.round(Number(await read('blockStart')) || 0));
       // При запуске не восстанавливаем выбор ИИ из прошлой сессии — пусть будет пустым,
-      // пока пользователь сам не выберет подключение.
-      state.settings.profileId = '';
+      // пока пользователь сам не выберет подключение. Выбор, который пользователь уже
+      // успел сделать, пока настройки читались, не затирается: в первые мгновения после
+      // запуска список подключений уже на экране, и событие смены может прилететь
+      // посреди этих чтений.
+      if (state.settings.profileId === restoredProfileId) state.settings.profileId = '';
       await host.call('app.popups', state.settings.popups).catch(() => {});
       state.ready = true;
       emit();
@@ -1046,11 +1502,13 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     runEntry,
     rejectEntry,
     stop,
+    resume,
     sendPrompt,
     sendCustom,
     startDialogue,
     stopDialogue,
     clearConversation,
+    resetConversation,
     sendNow: () => tryDeliver(true),
     resendUnsent,
     appendUnsent,
@@ -1063,6 +1521,7 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     savePrompts,
     resetProfiles: () => saveProfiles(defaultProfiles()),
     navigate,
+    openAddress,
     reloadChat: openChat,
     openDevTools: () => host.call('chat.devtools').catch((err) => notice('error', describeError(err).msg)),
     chooseWorkspace,

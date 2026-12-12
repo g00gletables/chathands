@@ -53,6 +53,8 @@ export function coerceArg(spec, value) {
  */
 export function parseBlock(jsonText) {
   if (typeof jsonText !== 'string' || jsonText.length > MAX_BLOCK_CHARS) throw bad('блок слишком велик');
+  // «@@PC {...}» — это показ формы записи, а не команда: внутри нет данных.
+  if (jsonText.replace(/[\s\u00a0\u200b]+/g, '') === '{...}') return { id: '', steps: [], onError: 'stop', empty: true };
   let data;
   try {
     data = JSON.parse(jsonText);
@@ -65,6 +67,8 @@ export function parseBlock(jsonText) {
   }
   const id = data.id === undefined ? '' : data.id;
   if ((typeof id !== 'string' && typeof id !== 'number') || String(id).length > 40) throw bad('id — строка или число не длиннее 40 знаков');
+  // Пустой объект без id и steps — это образец записи или упоминание формата, а не команда.
+  if (data.id === undefined && data.steps === undefined) return { id: '', steps: [], onError: 'stop', empty: true };
   if (!Array.isArray(data.steps) || data.steps.length === 0) throw bad('steps — непустой список шагов');
   if (data.steps.length > MAX_STEPS) throw bad(`шагов больше ${MAX_STEPS}: раздели задачу на несколько блоков`);
   const onError = data.onError === undefined ? 'stop' : data.onError;

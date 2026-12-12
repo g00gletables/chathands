@@ -12,8 +12,11 @@ const URL_RULE = /^https?:\/\/[^\s"<>|^`\x00-\x1F\x7F]+$/i;
 /**
  * @param {object} deps
  * @param {{call: (op: string, ...args: any[]) => Promise<string[]>}} deps.host
- * @param {(action: {risk:string, cmd:string, paths:string[], detail?:string, secret:boolean}) => Promise<void>} deps.gate
- *   отклоняет действие исключением HandsError('denied')
+ * @param {(action: {risk:string, cmd:string, paths:string[], detail?:string, secret:boolean}) => Promise<boolean>} deps.gate
+ *   отклоняет действие исключением HandsError('denied'); возвращает true, когда действие
+ *   покрыто грантом на блок («Выполнить» или «разрешить всё в этом блоке»), false — когда
+ *   оно разрешено правилом режима. Для запуска программ отметка идёт хосту, который по ней
+ *   не показывает своё окно Windows.
  * @param {() => string} [deps.root] полный путь рабочей папки
  */
 export function createPcApi({ host, gate, root = () => '' }) {
@@ -99,9 +102,12 @@ export function createPcApi({ host, gate, root = () => '' }) {
     /** Открыть файл или папку программой по умолчанию. */
     async open(path) {
       const rel = toRel(path);
-      if (isWebPageType(rel)) await pass('url', 'open', [rel], 'страница откроется в браузере и сможет обращаться к сети');
-      else await pass(isExecType(rel) ? 'exec' : 'open', 'open', [rel]);
-      const [kind] = await host.call('shell.open', rel || '.');
+      // Хост показывает окно Windows перед открытием файлов «не из короткого списка»:
+      // грант на блок снимает и его (Б-7 ТЗ).
+      const granted = isWebPageType(rel)
+        ? await pass('url', 'open', [rel], 'страница откроется в браузере и сможет обращаться к сети')
+        : await pass(isExecType(rel) ? 'exec' : 'open', 'open', [rel]);
+      const [kind] = await host.call('shell.open', rel || '.', granted ? '1' : '0');
       return kind;
     },
 
@@ -117,8 +123,10 @@ export function createPcApi({ host, gate, root = () => '' }) {
     /** Выполнить строку интерпретатора cmd в рабочей папке. */
     async run(command, seconds = 60) {
       if (typeof command !== 'string' || !command.trim()) throw new HandsError('bad_args', 'пустая команда');
-      await gate({ risk: 'exec', cmd: 'run', paths: [], detail: command, secret: false });
-      const [code, timedOut, ms, truncated, out] = await host.call('proc.run', command, String(seconds));
+      // Третий аргумент — отметка подтверждения панели: запуск покрыт грантом на блок,
+      // и хост не показывает своё окно Windows (Б-7 ТЗ). Без гранта — '0': хост спрашивает сам.
+      const granted = await gate({ risk: 'exec', cmd: 'run', paths: [], detail: command, secret: false });
+      const [code, timedOut, ms, truncated, out] = await host.call('proc.run', command, String(seconds), granted ? '1' : '0');
       return { code: Number(code), timedOut: timedOut === '1', ms: Number(ms), truncated: truncated === '1', out };
     },
   };

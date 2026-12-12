@@ -6,6 +6,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   panelWidth: 35, // устаревшая настройка для миграции; фактическая ширина хранится в config.ini
   uiScale: 100, // масштаб интерфейса, проценты
   fontSize: 14, // базовый размер шрифта, пиксели
+  chatFontSize: 14, // размер текста ленты диалога, пиксели
   experimentalModes: false,
   interactionMode: 'tasks', // tasks | dialogue
   dialogueProfileA: 'chatgpt',
@@ -13,9 +14,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   dialoguePauseSeconds: 1,
   dialogueIsCouncil: false, // режим Совета внутри диалога
   dialogueMaxTurns: 20, // лимит ответов для обычного диалога (Совет использует councilReplies)
-  councilRepliesA: 1,
-  councilRepliesB: 1,
-  councilFullContext: true, // Совет: передавать полный контекст (тема + все реплики) каждый ход
+  councilReplies: 2, // Совет: ответов у каждой модели — всегда чётное (2–20), роли и реплики делятся поровну
+  councilRoles: false, // Совет: противоположные роли со сменой (защита «за» ↔ оппонент)
   autoClearOnProfileChange: true,
   profileSort: 'added', // сортировка подключений в списке: added — по дате добавления, name — по имени
   maxAutoTurns: 20, // сколько блоков подряд выполнять без участия пользователя
@@ -26,6 +26,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
 export function normalizeSettings(raw) {
   const source = raw !== null && typeof raw === 'object' ? raw : {};
   const number = (value, low, high, fallback) => (Number.isFinite(Number(value)) ? Math.min(high, Math.max(low, Math.round(Number(value)))) : fallback);
+  // Ответов у каждой модели — чётное число (поровну между ролями); нечётное округляется вверх.
+  const even = (value) => (value % 2 === 1 ? value + 1 : value);
+  // Миграция со старых раздельных ключей councilRepliesA/B: берём большее и округляем до чётного.
+  const legacyCouncilReplies = even(Math.min(20, Math.max(Number(source.councilRepliesA) || 0, Number(source.councilRepliesB) || 0, 2)));
   const experimentalModes = source.experimentalModes === true;
   return {
     mode: ['manual', 'semi', 'auto'].includes(source.mode) ? source.mode : DEFAULT_SETTINGS.mode,
@@ -34,6 +38,7 @@ export function normalizeSettings(raw) {
     panelWidth: number(source.panelWidth, 20, 60, DEFAULT_SETTINGS.panelWidth),
     uiScale: number(source.uiScale, 80, 130, DEFAULT_SETTINGS.uiScale),
     fontSize: number(source.fontSize, 12, 20, DEFAULT_SETTINGS.fontSize),
+    chatFontSize: number(source.chatFontSize, 10, 24, DEFAULT_SETTINGS.chatFontSize),
     experimentalModes,
     interactionMode: experimentalModes && ['tasks', 'dialogue'].includes(source.interactionMode) ? source.interactionMode : DEFAULT_SETTINGS.interactionMode,
     dialogueIsCouncil: source.dialogueIsCouncil === true,
@@ -41,9 +46,8 @@ export function normalizeSettings(raw) {
     dialogueProfileA: typeof source.dialogueProfileA === 'string' && /^[a-z0-9-]{1,40}$/.test(source.dialogueProfileA) ? source.dialogueProfileA : DEFAULT_SETTINGS.dialogueProfileA,
     dialogueProfileB: typeof source.dialogueProfileB === 'string' && /^[a-z0-9-]{1,40}$/.test(source.dialogueProfileB) ? source.dialogueProfileB : DEFAULT_SETTINGS.dialogueProfileB,
     dialoguePauseSeconds: number(source.dialoguePauseSeconds, 1, 300, DEFAULT_SETTINGS.dialoguePauseSeconds),
-    councilRepliesA: number(source.councilRepliesA, 1, 10, DEFAULT_SETTINGS.councilRepliesA),
-    councilRepliesB: number(source.councilRepliesB, 1, 10, DEFAULT_SETTINGS.councilRepliesB),
-    councilFullContext: source.councilFullContext !== false,
+    councilReplies: even(number(source.councilReplies, 2, 20, legacyCouncilReplies)),
+    councilRoles: source.councilRoles === true,
     autoClearOnProfileChange: source.autoClearOnProfileChange !== false,
     profileSort: source.profileSort === 'name' ? 'name' : 'added',
     maxAutoTurns: number(source.maxAutoTurns, 1, 200, DEFAULT_SETTINGS.maxAutoTurns),

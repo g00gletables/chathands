@@ -738,6 +738,14 @@ TestRun() {
     reply := box.Call('proc.run', 'echo hello')
     T.Eq(reply[2] '|' reply[3] '|' reply[4] '|' reply[6], 'ok|0|0|0', 'команда выполнена: код 0, время не превышено, вывод не сокращён')
     T.Eq(Trim(reply[7], ' `n'), 'hello', 'вывод команды возвращён')
+    ; Отметка подтверждения панели: запуск покрыт грантом на блок («Выполнить» или
+    ; «разрешить всё в этом блоке») — окно Windows не показывается (Б-7 ТЗ).
+    asked := glue.asked.Length
+    reply := box.Call('proc.run', 'echo trusted', '60', '1')
+    T.Eq(reply[2], 'ok', 'запуск с отметкой панели выполнен')
+    T.Eq(glue.asked.Length, asked, 'окно Windows для отметки панели не показывается')
+    T.Eq(box.Code('proc.run', 'echo flag', '60', '2'), 'bad_args', 'неверная отметка подтверждения отклонена')
+    T.Eq(box.Code('proc.run', 'echo flag', '60', ''), 'bad_args', 'пустая отметка подтверждения отклонена')
     asked := glue.asked.Length
     T.Eq(box.Code('proc.run', ''), 'bad_args', 'пустая команда отклонена')
     T.Eq(box.Code('proc.run', 'echo 1`necho 2'), 'bad_args', 'команда из двух строк отклонена')

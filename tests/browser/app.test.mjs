@@ -31,7 +31,7 @@ scenario('первый запуск: панель открывается без 
   assert.equal(await app.ui('.workspace .path'), 'C:\\FakeWork');
   assert.equal(await app.panel.evaluate('document.querySelector("[data-act=mode-manual]").getAttribute("aria-pressed")'), 'true');
   assert.match(await app.ui('.blocks'), /Блоков команд пока нет/);
-  assert.equal(await app.panel.evaluate('document.querySelectorAll("[data-act=profile] option").length'), 11);
+  assert.equal(await app.panel.evaluate('document.querySelectorAll("[data-act=profile] option").length'), 14);
   assert.equal(await app.chat.evaluate('location.href'), 'https://chatgpt.com/');
   assert.match(await app.ui('.top .url'), /Учебный чат|chatgpt\.com/);
   assert.equal(await app.panel.evaluate('document.querySelector("[data-act=prompt-start]").className'), 'primary', 'при первом запуске главная кнопка — инструкция для ИИ');
@@ -43,11 +43,14 @@ scenario('первый запуск: панель открывается без 
   await app.click('scenario-dialogue-setting');
   await waitFor(() => app.has('[data-act="dialogue-model-a"]'), { label: 'режим диалога показывает выбор первой модели' });
   assert.equal(await app.panel.evaluate('document.querySelector("[data-act=dialogue-pause]").value'), '1', 'пауза между ответами начинается с одной секунды');
-  await app.click('scenario-council-setting');
-  await waitFor(() => app.has('[data-act="council-start"]'), { label: 'режим Совета с отдельным запросом' });
+  await app.panel.evaluate('(() => { const e = document.querySelector(".dialogue .check input"); e.checked = true; e.dispatchEvent(new Event("change", { bubbles: true })); })()');
+  await waitFor(() => app.has('[data-act="council-replies-dec"]'), { label: 'режим Совета показывает степпер ответов' });
   assert.match(await app.ui('.dialogue'), /Тема конкретного запроса Совету/);
-  assert.equal(await app.panel.evaluate('document.querySelector("[data-act=council-replies-a]").value'), '1', 'число ответов участника Совета настраивается');
-  await app.click('scenario-tasks-setting');
+  // Возврат в режим задач: отдельной кнопки сценариев в настройках больше нет,
+  // задачи возвращаются снятием галочки экспериментов. Карточка диалога при этом
+  // скрывается (hidden), а не удаляется из разметки — ждём именно скрытия.
+  await app.panel.evaluate('(() => { const e = document.querySelector("[data-act=experimental-modes]"); e.checked = false; e.dispatchEvent(new Event("change", { bubbles: true })); })()');
+  await waitFor(() => app.panel.evaluate('document.querySelector(".dialogue")?.hidden === true'), { label: 'возврат в режим задач' });
   await app.click('settings');
   app.host.state.pick = 'D:\\AgentWorkspace';
   await app.click('choose-root');
@@ -75,12 +78,13 @@ scenario('инструкция для ИИ: образец из неё не вы
   await app.script('Понял, жду задачу.');
   await app.click('prompt-start');
   const sent = await app.waitSent(1);
-  assert.match(sent[0], /^Ты уже подключён и работаешь через инструмент ChatHands/);
+  assert.match(sent[0], /^Дальнейшее общение в этом чате ведётся по протоколу ChatHands/);
   assert.ok(sent[0].length > 3000, 'инструкция вставлена целиком');
-  await app.waitEntry(0, 'own');
+  // Образец записи в инструкции — «@@PC {...}» без id и steps: карточки он не создаёт
+  // вовсе (проверено модульным тестом), в ответ ничего не отправляется.
   await pause(900);
+  assert.deepEqual(await app.entries(), [], 'пустой образец не создаёт карточку');
   assert.deepEqual(await app.sent(), sent, 'в ответ на образец ничего не отправлено');
-  assert.match(await app.ui('.entry .reason'), /из вашего сообщения/);
 });
 
 scenario('авто в папке: цепочка из двух ходов без участия пользователя', { mode: 'auto' }, async (app) => {
@@ -133,7 +137,9 @@ scenario('старые блоки и блоки чужого разговора 
   assert.equal(existsSync(join(app.host.state.ws, 'other.txt')), true);
 });
 
-scenario('поле ввода занято: результат не теряется', { mode: 'auto' }, async (app) => {
+scenario('поле ввода занято: результат не теряется', { mode: 'auto', quietMs: 2000 }, async (app) => {
+  // Пауза тишины 2 с: у теста есть заведомо достаточное окно, чтобы вставить черновик
+  // между «блок выполнен» и отправкой результата.
   await app.script(fenced({ id: 'u1', steps: [['fs.list']] }));
   await app.userTypes('покажи файлы');
   await app.waitEntry('u1', 'done');
@@ -173,6 +179,39 @@ scenario('«Стоп»: выполнение прерывается, в чат �
   assert.equal(app.host.state.runs.size, 0, 'программа остановлена');
   assert.equal(existsSync(join(app.host.state.ws, 'после.txt')), false);
   assert.equal(await app.has('[data-act="stop"]'), false);
+});
+
+scenario('прокрутка не оживляет остановленный обмен: старый блок выше отправленного — история', { mode: 'auto' }, async (app) => {
+  await app.script(fenced({ id: 'z1', steps: [['fs.write', 'z.txt', 'первый']] }));
+  // В инструкции есть длинное слово: по нему отправленное сообщение узнаётся на странице.
+  await app.userTypes('настроитьпринтер и остановить обмен');
+  await app.waitEntry('z1', 'done');
+  await app.waitSent(2);
+  await waitFor(() => app.has('[data-act="stop"]'), { label: 'кнопка «Остановить» доступна после начала обмена' });
+  await app.click('stop');
+  await waitFor(async () => !(await app.has('[data-act="stop"]')), { label: 'обмен остановлен' });
+  // Прокрутка достаёт из истории старый блок: узел на странице новый, но стоит выше
+  // отправленного сообщения — это прошлое, а не новая команда ИИ.
+  await app.chat.evaluate(`(() => { const el = window.addHistory('ai', ${JSON.stringify(fenced({ id: 'ghost', steps: [['fs.write', 'ghost.txt', 'старое']] }))}); document.getElementById('log').prepend(el); return true; })()`);
+  await app.waitEntry('ghost', 'history');
+  await pause(1200);
+  assert.equal((await app.sent()).length, 2, 'за старый блок в чат ничего не отправлено');
+  assert.equal(existsSync(join(app.host.state.ws, 'ghost.txt')), false, 'старый блок не выполнялся');
+  // Настоящая новая команда от ИИ при остановленной автоматике не выполняется:
+  // «Стоп» — предохранитель, снимается только явным действием пользователя.
+  await app.chat.evaluate(`window.addHistory('ai', ${JSON.stringify(fenced({ id: 'late', steps: [['fs.write', 'late.txt', 'новое']] }))}), true`);
+  await app.waitEntry('late', 'stopped');
+  await pause(1200);
+  assert.equal((await app.sent()).length, 2, 'за новую команду в чат ничего не отправлено');
+  assert.equal(existsSync(join(app.host.state.ws, 'late.txt')), false, 'новый блок при остановке не выполнялся');
+  // «Продолжить» снимает предохранитель; остановленные блоки запускаются вручную,
+  // и только тогда результат уходит в чат.
+  await app.click('resume');
+  await app.click('run', '.entry[data-id="late"]');
+  await app.waitEntry('late', 'done');
+  const sent = await app.waitSent(3, 15000);
+  assert.equal(results(sent[2])[0].id, 'late');
+  assert.equal(existsSync(join(app.host.state.ws, 'late.txt')), true);
 });
 
 scenario('шаг js в настоящей песочнице; страница .html — только после вопроса; длинный код виден целиком', { mode: 'auto' }, async (app) => {
@@ -235,6 +274,56 @@ scenario('оборванный блок: пользователь видит е�
   assert.match(sent[1], /оборван/);
 });
 
+scenario('блоки обрабатываются только после конца ответа @@END', { mode: 'auto' }, async (app) => {
+  // Инструкция выдаёт токен конца ответа; печать ИИ не считается законченной, пока на
+  // странице не появился свой @@END(токен) ниже последнего блока.
+  await app.click('prompt-start');
+  const instruction = (await app.waitSent(1))[0];
+  const token = /@@END\(([a-z0-9]+)\)/.exec(instruction)?.[1] ?? '';
+  assert.ok(token, 'инструкция содержит токен конца ответа');
+  // ИИ написал блок, но конец ответа ещё не написал: блок не обрабатывается — ни карточки,
+  // ни выполнения. Промежуточные куски печати больше не дают карточек «неверный блок».
+  const block = fenced({ id: 's1', steps: [['fs.write', 'seal.txt', 'готово']] });
+  await app.script(block);
+  await app.userTypes('запиши файл');
+  await app.waitSent(2);
+  await pause(1500);
+  assert.deepEqual(await app.entries(), [], 'без конца ответа карточек нет');
+  assert.equal(existsSync(join(app.host.state.ws, 'seal.txt')), false, 'команда не выполнялась');
+  // ИИ дописал конец ответа — маркер ниже блока закрывает приём: блок обрабатывается,
+  // выполняется, результат уходит в чат.
+  await app.chat.evaluate(`window.aiSay(${JSON.stringify(`@@END(${token})`)}), true`);
+  await app.waitEntry('s1', 'done', 15000);
+  assert.equal(existsSync(join(app.host.state.ws, 'seal.txt')), true);
+  const sent = await app.waitSent(3, 15000);
+  assert.deepEqual(results(sent[2]).map((r) => [r.id, r.ok]), [['s1', true]]);
+  assert.deepEqual(await app.entries(), [{ id: 's1', status: 'done' }]);
+});
+
+scenario('конец ответа по маркеру: результат вставляется сразу, не дожидаясь примет покоя', { mode: 'auto' }, async (app) => {
+  // Как обновлённый Qwen после готового ответа: кнопка покоя видна, но не активна.
+  // Без маркера доставка ждала бы её активации 15 секунд (запас якоря); маркер
+  // @@END(токен) — модель сама объявила готовность: результат уезжает немедленно,
+  // и якорь при этом даже не опрашивается.
+  await app.click('prompt-start');
+  const instruction = (await app.waitSent(1))[0];
+  const token = /@@END\(([a-z0-9]+)\)/.exec(instruction)?.[1] ?? '';
+  assert.ok(token, 'инструкция содержит токен конца ответа');
+  // Неактивная кнопка-якорь появляется после инструкции — как у Qwen после ответа.
+  await app.chat.evaluate('(() => { const b = document.createElement("button"); b.className = "rest-anchor"; b.textContent = "отправить"; b.disabled = true; document.getElementById("form").append(b); })()');
+  // Счётчик опросов якоря: доставка результата с маркером не должна его увеличить.
+  await app.chat.evaluate('(() => { const orig = window.__hostDeliver; window.__anchorAsked = 0; window.__hostDeliver = (text) => { try { const m = JSON.parse(text); if (m.t === "req" && m.op === "anchorReady") window.__anchorAsked += 1; } catch {} orig(text); }; })()');
+  const askedBefore = await app.chat.evaluate('window.__anchorAsked');
+  // Ответ ИИ: блок команд и сразу маркер конца — одним сообщением, как у настоящей модели.
+  await app.script(`${fenced({ id: 's2', steps: [['fs.write', 'fast.txt', 'готово']] })}\n@@END(${token})`);
+  await app.userTypes('запиши файл');
+  await app.waitEntry('s2', 'done', 10000);
+  await app.waitSent(3, 10000);
+  assert.equal(existsSync(join(app.host.state.ws, 'fast.txt')), true);
+  assert.deepEqual(results((await app.sent())[2]).map((r) => [r.id, r.ok]), [['s2', true]]);
+  assert.equal(await app.chat.evaluate('window.__anchorAsked'), askedBefore, 'доставка результата не опрашивала якорь: готовность объявила модель маркером');
+});
+
 scenario('смена подключения и настройки', { seed: false }, async (app) => {
   // Выбор другого подключения: страница чата переходит на его адрес.
   await app.panel.evaluate('(() => { const s = document.querySelector("[data-act=profile]"); s.value = "claude"; s.dispatchEvent(new Event("change", { bubbles: true })); })()');
@@ -250,18 +339,23 @@ scenario('смена подключения и настройки', { seed: fals
   assert.equal(await app.has('input[name="fontSize"]'), true, 'размер шрифта регулируется в настройках');
   await app.panel.evaluate('window.confirm = () => true');
   await app.click('clear-browser-data');
+  // Своя модалка вместо системного confirm(): подтверждаем её кнопкой «Да».
+  await app.click('confirm-yes');
   await waitFor(() => app.host.state.browserDataClears === 1, { label: 'очистка профиля передана хосту' });
   await app.panel.evaluate('document.scrollingElement.scrollTop = 700');
   const scrollBeforeEdit = await app.panel.evaluate('document.scrollingElement.scrollTop');
   await app.click('profile-edit');
   await waitFor(() => app.has('.editor'), { label: 'форма редактирования профиля' });
+  // Полная форма правки: все поля видны сразу, включая селектор текста ответа.
+  assert.equal(await app.has('.editor input[name="outputSel"]'), true, 'в полной форме есть селектор текста ответа');
   const scrollAfterEdit = await app.panel.evaluate('document.scrollingElement.scrollTop');
   assert.ok(scrollBeforeEdit > 0, 'страница настроек прокручена до проверки');
   assert.ok(scrollAfterEdit >= scrollBeforeEdit - 2, 'редактирование не сбрасывает прокрутку вверх');
   await app.click('profile-cancel');
-  // Новое подключение через форму.
+  // Новое подключение через форму: она короткая — только название и адрес (раунд 30),
+  // тонкие настройки делаются кнопкой «Изменить» после сохранения.
   await app.click('profile-add');
-  assert.equal(await app.has('.editor input[name="outputSel"]'), true, 'у подключения можно задать селектор текста ответа');
+  assert.equal(await app.has('.editor input[name="outputSel"]'), false, 'короткая форма без тонких настроек');
   await app.panel.evaluate('(() => { const set = (name, value) => { const el = document.querySelector(`.editor input[name=${name}]`); el.value = value; el.dispatchEvent(new Event("input", { bubbles: true })); }; set("name", "Мой чат"); set("url", "https://my.example/chat"); })()');
   await app.click('profile-save');
   await waitFor(async () => (await app.panel.evaluate('[...document.querySelectorAll("[data-act=profile] option")].map((o) => o.textContent)')).includes('Мой чат'), { label: 'подключение появилось в списке' });
@@ -276,10 +370,10 @@ scenario('смена подключения и настройки', { seed: fals
   assert.deepEqual([saved.mode, saved.profileId], ['semi', 'claude']);
   const profiles = await waitFor(async () => {
     const value = await stored('profiles');
-    return value && value.length === 12 ? value : null;
+    return value && value.length === 14 ? value : null;
   }, { label: 'подключения сохранены' });
   assert.equal(profiles.at(-1).url, 'https://my.example/chat');
-  assert.equal(profiles.length, 12);
+  assert.equal(profiles.length, 14);
   // Запуск программ включается только через окно Windows: отказ в нём возвращает список на место.
   const pick = (value) => app.panel.evaluate(`(() => { const s = document.querySelector("[data-act=run-policy]"); s.value = ${JSON.stringify(value)}; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
   const shown = () => app.panel.evaluate('document.querySelector("[data-act=run-policy]").value');
@@ -288,7 +382,10 @@ scenario('смена подключения и настройки', { seed: fals
   await waitFor(async () => (await shown()) === 'deny', { label: 'после отказа правило прежнее' });
   app.host.state.confirms.push(true);
   await pick('ask');
-  await waitFor(async () => /Перед каждым запуском Windows покажет окно/.test(await app.ui('.mode')), { label: 'правило изменено' });
+  // Подсказка правила видна только в «?» (title) — надёжный признак успеха: состояние хоста,
+  // затем панель показывает новое правило в списке.
+  await waitFor(() => app.host.state.policy === 'ask', { label: 'правило изменено' });
+  await waitFor(async () => (await shown()) === 'ask', { label: 'панель показывает новое правило' });
   assert.equal(await shown(), 'ask');
   assert.equal(app.host.state.policy, 'ask');
   // Негодный адрес не сохраняется.
@@ -296,7 +393,7 @@ scenario('смена подключения и настройки', { seed: fals
   await app.panel.evaluate('(() => { const el = document.querySelector(".editor input[name=url]"); el.value = "javascript:alert(1)"; el.dispatchEvent(new Event("input", { bubbles: true })); })()');
   await app.click('profile-save');
   await waitFor(async () => /Адрес должен начинаться/.test(await app.ui('.editor')), { label: 'объяснение про адрес' });
-  assert.equal(JSON.parse((await app.call('store.get', 'profiles'))[0]).length, 12);
+  assert.equal(JSON.parse((await app.call('store.get', 'profiles'))[0]).length, 14);
 });
 
 scenario('общение: две модели чередуются, ответы извлекаются CSS-селектором', {
@@ -310,10 +407,10 @@ scenario('общение: две модели чередуются, ответы
   await waitFor(() => app.has('[data-act="dialogue-topic"]'), { label: 'поле темы диалога' });
   await app.panel.evaluate('(() => { const e = document.querySelector("[data-act=dialogue-topic]"); e.value = "Почему важно проверять источники?"; e.dispatchEvent(new Event("input", { bubbles: true })); })()');
   await app.click('dialogue-start');
-  await waitFor(() => app.panel.evaluate('document.querySelectorAll(".dialogue-turn").length >= 2'), { label: 'получены ответы обеих моделей', timeout: 15000 });
-  const turns = await app.panel.evaluate('[...document.querySelectorAll(".dialogue-turn")].map((e) => e.querySelector("b").textContent)');
-  assert.deepEqual(turns.slice(-2), ['1. Модель 1', '2. Модель 2']);
-  await waitFor(() => app.host.state.navigated.some(([action, url]) => action === 'open' && url.startsWith('https://chat.test/c/root-dialogue')), { label: 'при возврате модель получает исходный URL беседы', timeout: 10000 });
+  await waitFor(() => app.panel.evaluate('document.querySelectorAll(".dialogue-feed .chat-msg").length >= 2'), { label: 'получены ответы обеих моделей', timeoutMs: 15000 });
+  const turns = await app.panel.evaluate('[...document.querySelectorAll(".dialogue-feed .chat-msg")].map((e) => e.querySelector(".chat-author b").textContent)');
+  assert.deepEqual(turns.slice(-2), ['Модель 1', 'Модель 2']);
+  await waitFor(() => app.host.state.navigated.some(([action, url]) => action === 'open' && url.startsWith('https://chat.test/c/root-dialogue')), { label: 'при возврате модель получает исходный URL беседы', timeoutMs: 10000 });
   await app.click('dialogue-stop');
   await waitFor(() => app.has('[data-act="dialogue-start"]'), { label: 'диалог можно остановить' });
 });
@@ -324,17 +421,16 @@ scenario('Совет: по теме выполняет ограниченный 
     { id: 'council-a', name: 'Участник 1', url: CHAT_URL, outputSel: '.ai', quietMs: 300 },
     { id: 'council-b', name: 'Участник 2', url: `${CHAT_URL}second`, outputSel: '.ai', quietMs: 300 },
   ],
-  settings: { experimentalModes: true, interactionMode: 'council', dialogueProfileA: 'council-a', dialogueProfileB: 'council-b', profileId: 'council-a', dialoguePauseSeconds: 1 },
+  settings: { experimentalModes: true, interactionMode: 'dialogue', dialogueIsCouncil: true, dialogueProfileA: 'council-a', dialogueProfileB: 'council-b', profileId: 'council-a', dialoguePauseSeconds: 1 },
 }, async (app) => {
-  await waitFor(() => app.has('[data-act="council-start"]'), { label: 'кнопка запроса Совету' });
+  await waitFor(() => app.has('[data-act="dialogue-start"]'), { label: 'кнопка запроса Совету' });
   assert.match(await app.ui('.dialogue'), /Тема конкретного запроса Совету/);
-  assert.equal(await app.panel.evaluate('document.querySelector("[data-act=council-replies-a]").value'), '1');
-  assert.equal(await app.panel.evaluate('document.querySelector("[data-act=council-replies-b]").value'), '1');
+  assert.equal(await app.panel.evaluate('document.querySelector(".stepper-value").textContent'), '2', 'число ответов у каждой модели показывается степпером');
   await app.panel.evaluate('(() => { const e = document.querySelector("[data-act=dialogue-topic]"); e.value = "Нужно ли внедрять изменение?"; e.dispatchEvent(new Event("input", { bubbles: true })); })()');
-  await app.click('council-start');
-  await waitFor(() => app.panel.evaluate('document.querySelectorAll(".dialogue-turn").length >= 3'), { label: 'Совет сформировал итог с заданным числом ответов', timeout: 15000 });
-  assert.match(await app.ui('.council-result'), /итоговая склонность|Автоответ/i);
-  assert.equal(await app.has('[data-act="council-start"]'), true, 'после итогового ответа запрос завершён');
+  await app.click('dialogue-start');
+  await waitFor(() => app.panel.evaluate('document.querySelector(".dialogue .chat-msg.final") !== null'), { label: 'Совет сформировал итог с заданным числом ответов', timeoutMs: 20000 });
+  assert.match(await app.ui('.dialogue'), /Итог Совета/);
+  assert.equal(await app.has('[data-act="dialogue-start"]'), true, 'после итогового ответа запрос завершён');
 });
 
 scenario('скрытие элементов по локальным CSS-селекторам профиля', {

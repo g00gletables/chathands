@@ -113,7 +113,7 @@ const post = (() => {
   };
 })();
 
-const cfg = { quietMs: 1500, inputSel: '', sendSel: '', outputSel: '', hideSelectors: '' };
+const cfg = { quietMs: 1500, inputSel: '', sendSel: '', anchorSel: '', outputSel: '', hideSelectors: '', endMark: '' };
 let hideSelectorList = [];
 const hiddenElements = new Map();
 
@@ -352,37 +352,83 @@ function writeComposer(el, text, appendOnly) {
   return true;
 }
 
+/** Очистка поля ввода (сайт получает событие input, как при ручном удалении текста). */
+function clearComposer(el) {
+  if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+    setter.call(el, '');
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }
+  focusEnd(el);
+  const selection = getSelection();
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  let done = false;
+  try {
+    done = document.execCommand('delete');
+  } catch (err) {
+    done = false;
+  }
+  if (!done || strip(composerText(el)) !== '') {
+    el.textContent = '';
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+  }
+  return true;
+}
+
+const isDisabledButton = (button) => Boolean(button.disabled || button.getAttribute('aria-disabled') === 'true');
+
+/**
+ * Кнопка отправки рядом с полем: { button, why } — why: 'ok' | 'disabled' | 'absent'.
+ * Неактивная кнопка — отдельный ответ, а не «кнопки нет»: у сайтов она означает,
+ * что вставленный текст не зарегистрирован (редактор пересобран, сайт ещё отвечает)
+ * либо идёт генерация. Клик по такой кнопке браузер молча проглатывает — панель
+ * должна не жать её, а перепечатать текст средствами браузера.
+ */
 function findSendButton(el) {
   if (cfg.sendSel) {
     const picked = queryAll(cfg.sendSel, document, [])[0];
-    return picked && isVisible(picked) ? picked : null;
+    if (!picked || !isVisible(picked)) return { button: null, why: 'absent' };
+    return isDisabledButton(picked) ? { button: picked, why: 'disabled' } : { button: picked, why: 'ok' };
   }
   // Кнопка ищется рядом с полем: в его форме или у ближайших предков.
-  let scope = el.closest('form');
-  let best = null;
-  let bestScore = 2;
-  const box = el.getBoundingClientRect();
-  for (let level = 0, parent = el.parentElement; !best && level < 6 && (scope || parent); level += 1) {
-    const root = scope || parent;
-    for (const button of root.querySelectorAll('button, [role="button"], input[type="submit"]')) {
-      if (!isVisible(button) || button.disabled || button.getAttribute('aria-disabled') === 'true' || button.contains(el)) continue;
-      const label = [button.getAttribute('aria-label'), button.getAttribute('title'), button.getAttribute('data-testid'), button.id, button.className && String(button.className), button.textContent].join(' ').slice(0, 300);
-      if (NOT_SEND_WORDS.test(label) && !SEND_WORDS.test(label)) continue;
-      const place = button.getBoundingClientRect();
-      let score = 0;
-      if (SEND_WORDS.test(label)) score += 5;
-      if (button.type === 'submit') score += 3;
-      if (button.querySelector('svg')) score += 1;
-      if (place.left >= box.left + box.width / 2 && place.top >= box.top - 20) score += 2;
-      if (score > bestScore) {
-        best = button;
-        bestScore = score;
+  const search = (withDormant) => {
+    let scope = el.closest('form');
+    let best = null;
+    let bestScore = 2;
+    const box = el.getBoundingClientRect();
+    for (let level = 0, parent = el.parentElement; !best && level < 6 && (scope || parent); level += 1) {
+      const root = scope || parent;
+      for (const button of root.querySelectorAll('button, [role="button"], input[type="submit"]')) {
+        if (!isVisible(button) || button.contains(el)) continue;
+        if (!withDormant && isDisabledButton(button)) continue;
+        const label = [button.getAttribute('aria-label'), button.getAttribute('title'), button.getAttribute('data-testid'), button.id, button.className && String(button.className), button.textContent].join(' ').slice(0, 300);
+        if (NOT_SEND_WORDS.test(label) && !SEND_WORDS.test(label)) continue;
+        const place = button.getBoundingClientRect();
+        let score = 0;
+        if (SEND_WORDS.test(label)) score += 5;
+        if (button.type === 'submit') score += 3;
+        if (button.querySelector('svg')) score += 1;
+        if (place.left >= box.left + box.width / 2 && place.top >= box.top - 20) score += 2;
+        if (score > bestScore) {
+          best = button;
+          bestScore = score;
+        }
       }
+      if (scope) break;
+      parent = parent.parentElement;
     }
-    if (scope) break;
-    parent = parent.parentElement;
-  }
-  return best;
+    return best;
+  };
+  const ready = search(false);
+  if (ready) return { button: ready, why: 'ok' };
+  const dormant = search(true); // есть кнопка-кандидат, но она не активна
+  return dormant ? { button: dormant, why: 'disabled' } : { button: null, why: 'absent' };
 }
 
 // ───────────── отправленные сообщения и блоки ─────────────
@@ -395,15 +441,23 @@ let sentAt = 0;
 let sentHref = '';
 let anchor = '';
 let beforeSend = new WeakSet(); // текст, который был на странице в момент отправки
+let beforeSendKeys = new Set(); // ключи блоков, которые были на странице в момент отправки
 let pendingBefore = null;
+let pendingKeys = null;
 let pendingHref = '';
 let quiet = true;
 let quietTimer = 0;
+let endCheckTimer = 0; // отложенная проверка «маркер конца уже на странице?» (см. scheduleEndCheck)
+let lastActivityAt = Date.now(); // когда страница в последний раз менялась: долгая неподвижность — не «размышление», а обрыв
+let stallGenerateAt = 0; // с какого момента застойная тишина сопровождается приметой генерации: окно ожидания глубокого размышления
 let scanTimer = 0;
+let heartbeatTimer = 0;
+let lastHeartbeatText = '';
 let lastPartial = '';
 let outputBefore = '';
 let responseSent = false;
 const postedReplies = []; // хеши ответов, уже отправленных панели: один ответ не отдаётся дважды
+let movedPosted = false; // событие «тихий переезд» для этого ожидания уже отправлено
 
 // Примета отправленного сообщения, по которой его можно узнать на странице: первые
 // несколько слов подряд (буквы и цифры сайт при показе не меняет, в отличие от разметки).
@@ -414,7 +468,10 @@ function makeAnchor(stripped) {
   if (head.startsWith(PC_MARK + '-RESULT')) return head.slice(0, 40);
   const run = /[\p{L}\p{N}]{12,}/u.exec(head);
   if (run) return run[0].slice(0, 40);
-  return '';
+  // Короткое сообщение без длинного слова: приметой служит само его начало. Без неё
+  // осталась бы проверка адреса страницы, и тогда прокрутка (виртуальный список снова
+  // показывает старые блоки) принимала бы прошлое за свежий ответ.
+  return head.slice(0, 40);
 }
 
 function selectedOutput() {
@@ -441,16 +498,42 @@ function noteComposer() {
   const now = strip(text);
   // Поле было с текстом и опустело сразу после Enter или нажатия кнопки — сообщение ушло.
   if (previousComposer && !now && Date.now() - triggerAt < 4000) {
-    sentAt = Date.now();
-    sentHref = pendingHref || location.href;
-    anchor = makeAnchor(previousComposer);
-    beforeSend = pendingBefore || new WeakSet(collectText().nodes);
-    outputBefore = cfg.outputSel ? selectedOutput() : '';
-    responseSent = false;
+    // Уже ждём ответ на ЭТО сообщение (вооружили после нажатия — панелью или здесь):
+    // не перевооружаемся заново, чтобы не переснимуть обстановку и не проглотить
+    // начавшийся ответ ИИ. Снимки нажатия в любом случае больше не нужны.
+    if (!(sentAt && triggerAt <= sentAt)) {
+      sentAt = Date.now();
+      sentHref = pendingHref || location.href;
+      anchor = makeAnchor(previousComposer);
+      beforeSend = pendingBefore || new WeakSet(collectText().nodes);
+      beforeSendKeys = pendingKeys || collectBlockKeys();
+      outputBefore = cfg.outputSel ? selectedOutput() : '';
+      responseSent = false;
+      movedPosted = false;
+    }
     pendingBefore = null;
-    post({ t: 'sent' });
+    pendingKeys = null;
+    // Текст ушедшего сообщения прилагается: панель отличает свои отправки (инструкция,
+    // результат) от сообщения, набранного пользователем на странице вручную.
+    post({ t: 'sent', text: previousComposer.slice(0, 100000) });
   }
   previousComposer = now;
+}
+
+// Ключи блоков, стоящих на странице прямо сейчас: снимок на момент отправки сообщения.
+// Узлы при перерисовке пересоздаются, и проверка «этот текст уже был на странице»
+// по узлам перестаёт работать — по ключам она работает всегда: прокрутка, достающая
+// из истории старые блоки (виртуальные списки), не делает их свежим ответом ИИ.
+function collectBlockKeys() {
+  const keys = new Set();
+  const text = collectText().text;
+  if (!text.includes(PC_MARK)) return keys;
+  for (const block of scanBlocks(text)) {
+    if (!block.complete || block.json.length > 1024 * 1024) continue;
+    keys.add(looseKey(block.json));
+    if (keys.size >= 600) break;
+  }
+  return keys;
 }
 
 function scan() {
@@ -463,26 +546,76 @@ function scan() {
   }
   const found = scanBlocks(page.text);
   const armed = sentAt > 0;
+  // Сплошной текст (без пустых знаков) и конец приметы отправленного сообщения: примета —
+  // первые знаки нашего сообщения, на странице они стоят раньше живого ответа.
+  let solid = '';
+  let anchorEnd = -1;
+  if (armed) {
+    solid = strip(page.text);
+    if (anchor) {
+      const at = solid.indexOf(anchor);
+      if (at >= 0) anchorEnd = at + anchor.length;
+    }
+  }
   // Блок относится к ответу на наше сообщение, если его текста не было на странице в
   // момент отправки, а разговор — тот же. Разговор тот же, если на странице виден
   // отправленный текст; когда сообщение слишком короткое для такой проверки, остаётся
   // сравнить адрес страницы. Так блоки другого разговора, открытого без перезагрузки
   // страницы, не принимаются за свежий ответ ИИ.
   let samePage = false;
-  if (armed) samePage = anchor ? strip(page.text).includes(anchor) : location.href === sentHref;
+  if (armed) samePage = anchor ? solid.includes(anchor) : location.href === sentHref;
+  // Тихий переезд: ждали ответа, а адрес сменился и наше сообщение пропало со страницы —
+  // сайт переставил разговор без перезагрузки (так делает GPT при переполнении контекста).
+  // Один раз сообщаем панели: она повторит последнее сообщение, как после перезагрузки.
+  if (armed && !samePage && sentHref && location.href !== sentHref && !movedPosted) {
+    movedPosted = true;
+    post({ t: 'moved', href: location.href.slice(0, 300) });
+  }
+  // Отступ начала каждого найденного блока в сплошном тексте: сырой и сплошной тексты
+  // различаются только выброшенными пустыми знаками, их считает тот же strip().
+  const solidAt = new Map();
+  if (anchorEnd >= 0) {
+    let skipped = 0;
+    let prev = 0;
+    for (const item of found) {
+      skipped += (item.start - prev) - strip(page.text.slice(prev, item.start)).length;
+      solidAt.set(item.start, item.start - skipped);
+      prev = item.start;
+    }
+  }
   const isAfter = (block) => {
     if (!armed || !samePage) return false;
     const node = nodeAt(page, block.start);
-    return Boolean(node) && !beforeSend.has(node);
+    if (!node || beforeSend.has(node)) return false;
+    // Снимок на момент отправки: если такой текст (без пробельных знаков) уже стоял
+    // на странице, когда сообщение ушло, — это прошлое, как бы сайт ни перерисовал
+    // его позже. Узлы пересоздаются при каждой перерисовке, ключи — нет.
+    if (beforeSendKeys.size && beforeSendKeys.has(looseKey(block.json))) return false;
+    // Новый узел — ещё не признак нового сообщения: прокрутка достаёт старые блоки
+    // из истории (виртуальные списки и ленивая подгрузка создают новые узлы для старого
+    // содержимого). Настоящий ответ появляется ниже отправленного сообщения, поэтому
+    // блок, начинающийся выше приметы, — прошлое: раньше из-за него прокрутка могла
+    // «оживить» остановленный обмен и отправить результат за давно выполненный блок.
+    if (anchorEnd >= 0) {
+      const at = solidAt.get(block.start);
+      if (at !== undefined && at < anchorEnd) return false;
+    }
+    return true;
   };
   const counts = new Map();
   const fresh = [];
   lastPartial = '';
+  // Ответ ещё пишется (своего маркера конца нет): блоки не отдаются. После закрытия
+  // ответа они будут найдены заново и отданы — счётчик сообщённого это учитывает.
+  // Исключение — застой: мёртвая страница выдаёт блоки как есть, это путь
+  // «ответ оборван без маркера».
+  const sealed = replySealed(page, found, anchorEnd) || Date.now() - lastActivityAt >= STALL_MS;
   for (const block of found) {
     if (!block.complete) {
       if (isAfter(block)) lastPartial = block.json.slice(0, 200) || PC_MARK;
       continue;
     }
+    if (!sealed) continue;
     if (block.json.length > 1024 * 1024) continue;
     const key = blockKey(block.json);
     const count = (counts.get(key) || 0) + 1;
@@ -499,32 +632,123 @@ function scheduleScan() {
   if (!scanTimer) scanTimer = setTimeout(scan, 250);
 }
 
+// Сколько страница может стоять полностью неподвижной, пока мы ждём конец ответа.
+// Размышление без видимого текста — это тишина на десятки секунд, но не навсегда:
+// генерация, которая долго не меняет ни одного знака на странице, мертва.
+const STALL_MS = 90000;
+// Сколько можно ждать при застое, пока сайт показывает генерацию: глубокое размышление
+// (модели с «подумать перед ответом») может минутами не менять ни одного знака на странице.
+// Дольше этого примета генерации считается застрявшей навсегда, и мёртвый обмен завершается.
+const STALL_GENERATE_MS = 300000;
+
+/** Позиция в сплошном (strip) тексте, ниже которой начинается свежий ответ ИИ: конец
+ * приметы последнего отправленного сообщения. Ответ всегда стоит на странице ниже нашего
+ * сообщения, поэтому всё, что выше этой позиции (включая @@END прошлых ответов с тем же
+ * кодом), — прошлое. -1 — примета не найдена, пол не определён. */
+function responseFloor(page) {
+  if (!sentAt || !anchor) return -1;
+  const at = strip(page.text).indexOf(anchor);
+  return at >= 0 ? at + anchor.length : -1;
+}
+
+/** Ответ закрыт маркером конца — найденные блоки можно отдавать панели. Маркер должен
+ * стоять ниже приметы последнего отправленного сообщения (само упоминание маркера в
+ * инструкции не в счёт: оно выше приметы и в начале строки не стоит) и ниже начала
+ * последнего найденного блока: нельзя подниматься выше начала ответа. Пока своего
+ * маркера на странице нет, ответ ещё пишется — сайт при печати перерисовывает текст,
+ * промежуточные состояния выглядят как закрытый, но недописанный блок, и отдавать
+ * их панели нельзя: карточки «неверный блок» на каждый кусок печати. Гейт только у
+ * персонального маркера с кодом (endMarkRequired — договор из инструкции): без него
+ * приём как раньше — по закрытию скобок; общий @@END без кода блоки не задерживает,
+ * он только ускоряет тишину (см. onQuiet). */
+function replySealed(page, found, anchorEnd) {
+  if (!cfg.endMark || !cfg.endMarkRequired) return true;
+  if (!sentAt) return true; // ожидание не вооружено — панель разберёт блоки как «историю»
+  if (anchorEnd < 0) return false; // примета потеряна: решает общий путь тишины при застое
+  const endAt = lastMarkerLine(page.text, cfg.endMark, page.text.length, false);
+  if (endAt < 0) return false;
+  if (found.length && endAt < found[found.length - 1].start) return false;
+  return strip(page.text.slice(0, endAt)).length >= anchorEnd;
+}
+
 function onQuiet() {
-  // Если сайт ещё генерирует ответ (кнопка Stop, aria-busy) — не объявляем тишину,
-  // ждём дальше. Решает проблему «раздумья» на сайтах типа GigaChat,
-  // где страница не меняется во время thinking, но генерация ещё идёт.
-  if (sentAt && !responseSent) {
-    const activity = OPS.isGenerating();
-    if (activity.generating) {
-      quietTimer = setTimeout(onQuiet, cfg.quietMs);
-      return;
-    }
-    // Проверка кнопки-якоря: если задана, ждём пока она снова станет активной.
-    if (cfg.sendSel && !anchorReady()) {
+  // Маркер конца ответа — самый надёжный сигнал: модель сама сообщила, что ответ готов
+  // (режим команд — строка @@END(код) из инструкции; диалог и ответы без инструкции —
+  // строка @@END). Кнопки и «генерация» не проверяются: маркер на своей строке виден,
+  // даже когда сайт сменил разметку. Но только маркер ТЕКУЩЕГО ответа: ищем его ниже
+  // приметы нашего последнего сообщения. Раньше поиск шёл по всей странице и находил
+  // @@END прошлого ответа (код один на всю инструкцию) — прошлый конец объявлял ответ
+  // готовым посреди генерации, и результаты уезжали в чат, пока модель ещё писала.
+  let sealed = false;
+  if (sentAt && !responseSent && cfg.endMark) {
+    const page = collectText();
+    const endAt = lastMarkerLine(page.text, cfg.endMark, page.text.length, false);
+    const floor = endAt >= 0 ? responseFloor(page) : -1;
+    sealed = endAt >= 0 && floor >= 0 && strip(page.text.slice(0, endAt)).length >= floor;
+    // Персональный маркер с кодом — договор с моделью из инструкции: раз своего маркера
+    // нет, ответ ещё пишется, и тишина на паузе — не готовность (прежние «обрывки» не
+    // показываем). Общий маркер @@END без кода — только ускоритель: модели, которой его
+    // не заказывали, можно и не писать его, поэтому без маркера решают общие приметы
+    // (генерация, пауза тишины) — как раньше. Исключение у персонального маркера одно —
+    // неподвижность дольше STALL_MS: так долго размышление не молчит, ответ, видимо,
+    // оборван без маркера — идём по общему пути ниже, панель увидит «обрывок».
+    if (!sealed && cfg.endMarkRequired && Date.now() - lastActivityAt < STALL_MS) {
       quietTimer = setTimeout(onQuiet, cfg.quietMs);
       return;
     }
   }
-  clearTimeout(scanTimer);
-  scan();
-  quiet = true;
-  post(lastPartial ? { t: 'quiet', partial: lastPartial } : { t: 'quiet' });
+  clearTimeout(endCheckTimer); // тихую проверку маркера снял вызов onQuiet: она больше не нужна
+  endCheckTimer = 0;
+  if (sealed) {
+    // Модель закончила ответ и сказала об этом: тишина не нужна — объявляем готовность
+    // сразу, как только маркер появился на странице (тихая проверка — scheduleEndCheck).
+    clearTimeout(scanTimer);
+    scan();
+    quiet = true;
+    post(lastPartial ? { t: 'quiet', sealed: true, partial: lastPartial } : { t: 'quiet', sealed: true });
+  } else {
+    // Если сайт ещё генерирует ответ (кнопка Stop, aria-busy) — не объявляем тишину,
+    // ждём дальше. Решает проблему «раздумья» на сайтах типа GigaChat,
+    // где страница не меняется во время thinking, но генерация ещё идёт.
+    // Исключение — та же неподвижность дольше STALL_MS: приметы генерации могут
+    // застрять на странице навсегда (кнопка «Stop» у медиаплеера и т.п.) и заморозить
+    // приём ответа; мёртвый обмен должен завершаться.
+    // Но и на застое примета живой генерации держит приём: глубокое размышление может
+    // минутами не менять ни одного знака на странице, и «обрывок» в этот момент — ложная
+    // тревога. Предел — STALL_GENERATE_MS с начала застойного ожидания: дольше примета
+    // считается застрявшей, и мёртвый обмен завершается.
+    if (sentAt && !responseSent && Date.now() - lastActivityAt >= STALL_MS) {
+      if (!stallGenerateAt) stallGenerateAt = Date.now();
+      if (Date.now() - stallGenerateAt < STALL_GENERATE_MS && OPS.isGenerating().generating) {
+        quietTimer = setTimeout(onQuiet, cfg.quietMs);
+        return;
+      }
+    }
+    stallGenerateAt = 0;
+    // Кнопка-якорь в приёме не участвует: раньше она ещё и задерживала тишину
+    // (якорь «не готов» — ответ не искался), и на сайте, где якорь перестал
+    // находиться (сменил разметку, переставил разговор без перезагрузки — как GPT),
+    // ответ молча терялся до пятнадцатиминутного таймаута. Теперь приём ответа —
+    // только наблюдатель: маркер конца, приметы генерации и пауза тишины.
+    if (sentAt && !responseSent && Date.now() - lastActivityAt < STALL_MS) {
+      const activity = OPS.isGenerating();
+      if (activity.generating) {
+        quietTimer = setTimeout(onQuiet, cfg.quietMs);
+        return;
+      }
+    }
+    clearTimeout(scanTimer);
+    scan();
+    quiet = true;
+    post(lastPartial ? { t: 'quiet', partial: lastPartial } : { t: 'quiet' });
+  }
   if (sentAt && !responseSent) {
     // Ответ — только то, что стоит между маркерами: ищем снизу вверх, последний
     // '@@END' на странице, а перед ним ближайший '@@REPLY' (см. scanReply). Пара без
     // закрытия (модель ещё печатает) и прошлая, уже отправленная реплика отсеиваются
     // — тогда тишина просто ждёт дальше. Мусор со страницы вместо ответа не
-    // отправляется никогда.
+    // отправляется никогда. Диалог моделей приходит к этому и через sealed-путь:
+    // его '@@END' без кода — тот же сигнал готовности.
     const pageText = collectText().text;
     const reply = scanReply(pageText);
     const key = reply ? blockKey(reply) : '';
@@ -545,22 +769,6 @@ function onQuiet() {
         post({ t: 'response', text: output });
       }
     }
-  }
-}
-
-// Проверяет, активна ли кнопка-якорь (sendSel). Если кнопка disabled или скрыта —
-// генерация ещё идёт. Если активна — ответ готов.
-function anchorReady() {
-  if (!cfg.sendSel) return true;
-  try {
-    const el = document.querySelector(cfg.sendSel);
-    if (!el) return false;
-    if (!isVisible(el)) return false;
-    if (el.disabled) return false;
-    if (el.getAttribute('aria-disabled') === 'true') return false;
-    return true;
-  } catch {
-    return false;
   }
 }
 
@@ -639,13 +847,41 @@ function hasOpenReply(text) {
 }
 
 function onActivity() {
+  lastActivityAt = Date.now();
+  stallGenerateAt = 0; // страница ожила: окно застойного ожидания начинается заново
   if (quiet) {
     quiet = false;
     post({ t: 'busy' });
   }
   clearTimeout(quietTimer);
   quietTimer = setTimeout(onQuiet, cfg.quietMs);
+  scheduleEndCheck();
   scheduleScan();
+}
+
+// Немедленная реакция на маркер конца ответа. Обычная тишина ждёт quietMs после
+// последней перемены страницы и всё это время сбрасывается каждой новой мутацией —
+// сайты, которые перерисовывают интерфейс вокруг ответа (кнопки, оформление),
+// откладывали готовность на секунды после того, как модель уже написала @@END(код).
+// Каждая вспышка мутаций планирует одну тихую проверку (150 мс, сливая подряд идущие):
+// если маркер ТЕКУЩЕГО ответа уже стоит ниже приметы последнего сообщения, onQuiet
+// вызывается сразу — готовность объявляется через мгновение после появления маркера,
+// не дожидаясь тишины. Проверка по полному маркеру (с кодом): недописанный «@@END(код»,
+// нарисованный посреди печати, сигналом не считается.
+function scheduleEndCheck() {
+  if (!sentAt || responseSent || !cfg.endMark) return;
+  if (endCheckTimer) return;
+  endCheckTimer = setTimeout(() => {
+    endCheckTimer = 0;
+    if (!sentAt || responseSent || !cfg.endMark) return;
+    const page = collectText();
+    const endAt = lastMarkerLine(page.text, cfg.endMark, page.text.length, false);
+    if (endAt < 0) return;
+    const floor = responseFloor(page);
+    if (floor < 0 || strip(page.text.slice(0, endAt)).length < floor) return;
+    clearTimeout(quietTimer);
+    onQuiet();
+  }, 150);
 }
 
 // ───────────── поручения панели ─────────────
@@ -666,10 +902,36 @@ const OPS = {
       if (!root || root.nodeType !== 1 || !isVisible(root)) continue;
       if (root.getAttribute('aria-busy') === 'true') return { generating: true };
       if (root === document.body) continue;
-      const label = [root.getAttribute('aria-label'), root.getAttribute('title'), root.getAttribute('data-testid'), root.textContent].join(' ').slice(0, 500).toLowerCase();
+      // Два уровня примет: точные фразы ищутся и в тексте кнопки, а короткие («stop»,
+      // «остановить») — только в её атрибутах. В тексте страницы короткие слова попадаются
+      // по делу и без него, и ложная примета навсегда задерживала бы тишину.
+      const attrs = [root.getAttribute('aria-label'), root.getAttribute('title'), root.getAttribute('data-testid')].join(' ').slice(0, 300).toLowerCase();
+      const label = `${attrs} ${(root.textContent || '').slice(0, 300).toLowerCase()}`;
       if (/stop generating|stop response|stop streaming|остановить генерац|остановить ответ|прекратить генерац|cancel response/.test(label)) return { generating: true };
+      if (/\bstop\b|остановить|прервать|стоп/.test(attrs)) return { generating: true };
     }
     return { generating: false };
+  },
+  anchorReady(message) {
+    // Поручение панели: проверить конкретную кнопку-якорь. Селектор передаётся в message.sel
+    // (панель подставляет якорь своего профиля, поэтому синхронизация cfg не важна); без
+    // параметра проверяется якорь из cfg. Здесь «готов» означает «кнопка на месте, видна
+    // и активна». Проверка выполняется ДО вставки текста, при пустом поле: так выглядит
+    // состояние «модель ответила и сайт ждёт ввода». Кнопка этого состояния (голосового
+    // набора или отправки) после вставки может смениться другой или исчезнуть — поэтому
+    // после вставки якорь не проверяется, а «не готов» до вставки значит «модель ещё
+    // отвечает» либо якорь выбран неверно и его надо перевыбрать.
+    const sel = typeof message.sel === 'string' && message.sel.trim() ? message.sel.trim().slice(0, 300) : (cfg.anchorSel || cfg.sendSel);
+    if (!sel) return { ok: true, has: false, ready: true, why: 'none' };
+    try {
+      const el = queryAll(sel, document, [])[0];
+      if (!el) return { ok: true, has: true, ready: false, why: 'absent' };
+      if (!isVisible(el)) return { ok: true, has: true, ready: false, why: 'hidden' };
+      if (el.disabled || el.getAttribute('aria-disabled') === 'true') return { ok: true, has: true, ready: false, why: 'disabled' };
+      return { ok: true, has: true, ready: true, why: 'active' };
+    } catch {
+      return { ok: true, has: true, ready: false, why: 'invalid' };
+    }
   },
   prepare() {
     const el = findComposer();
@@ -689,6 +951,9 @@ const OPS = {
   insert(message) {
     const el = findComposer();
     if (!el || typeof message.text !== 'string') return { ok: false };
+    // Пустой текст — поручение «очистить поле»: команда «Отправить только команду»
+    // убирает набранный пользователем текст, прежде чем вписать свой.
+    if (message.text === '') return { ok: clearComposer(el) };
     return { ok: writeComposer(el, message.text, false) };
   },
   append(message) {
@@ -699,13 +964,65 @@ const OPS = {
   },
   click() {
     const el = findComposer();
+    if (!el) return { ok: false, why: 'absent' };
     // Пустое поле не отправляется: на многих сайтах та же кнопка в это время значит «остановить».
-    if (!el || strip(composerText(el)) === '') return { ok: false };
-    const button = findSendButton(el);
-    if (!button) return { ok: false };
+    if (strip(composerText(el)) === '') return { ok: false, why: 'empty' };
+    const found = findSendButton(el);
+    if (!found.button || found.why === 'disabled') return { ok: false, why: found.button ? 'disabled' : 'absent' };
     markTrigger();
-    button.click();
+    found.button.click();
     return { ok: true };
+  },
+  sweep() {
+    // Снимок для снятия предохранителя: все полные блоки, стоящие на странице прямо
+    // сейчас, — те же тексты, что уходят в «blocks»; панель помечает их увиденными.
+    // Так блок, который сканер пропустил в спящей вкладке (таймеры фоновой вкладки
+    // тормозят), после «Продолжить» не выполнится как свежий ответ ИИ.
+    const page = collectText();
+    const list = [];
+    if (page.text.includes(PC_MARK)) {
+      for (const block of scanBlocks(page.text)) {
+        if (!block.complete || block.json.length > 1024 * 1024) continue;
+        list.push(block.json);
+        if (list.length >= 600) break;
+      }
+    }
+    return { ok: true, list };
+  },
+  sentCheck(message) {
+    // Примета ушедшего сообщения: начало текста ищется в тексте страницы БЕЗ поля
+    // ввода (collectText его пропускает). Если сообщение уже стоит в разговоре — оно
+    // ушло, даже когда сайт ещё держит его в поле (так делает Gemini несколько секунд
+    // после отправки): нажимать запасной способ нельзя — уйдёт дубликат.
+    const text = typeof message.text === 'string' ? message.text : '';
+    const stripped = strip(text);
+    if (stripped.length < 60) return { ok: true, sent: false };
+    findComposer(); // актуализировать поле: страница могла пересобрать редактор
+    const mark = makeAnchor(stripped);
+    if (!mark) return { ok: true, sent: false };
+    return { ok: true, sent: collectText().text.includes(mark) };
+  },
+  armSent(message) {
+    // Вооружить ожидание ответа со стороны панели: страница сама замечает отправку
+    // по опустевшему после нажатия полю, но на некоторых сайтах поле опустевает
+    // позже четырёх секунд — тогда панель, убедившись по примете, что сообщение
+    // ушло, вооружает ожидание сама.
+    if (sentAt && triggerAt <= sentAt) return { ok: true, armed: true, why: 'already' };
+    const passed = typeof message.text === 'string' ? message.text : '';
+    const source = strip(passed) ? passed : previousComposer; // текст нажатия — из поля
+    const stripped = strip(source);
+    if (!stripped) return { ok: true, armed: false };
+    sentAt = Date.now();
+    sentHref = pendingHref || location.href;
+    anchor = makeAnchor(stripped);
+    beforeSend = pendingBefore || new WeakSet(collectText().nodes);
+    beforeSendKeys = pendingKeys || collectBlockKeys();
+    outputBefore = cfg.outputSel ? selectedOutput() : '';
+    responseSent = false;
+    movedPosted = false;
+    pendingBefore = null;
+    pendingKeys = null;
+    return { ok: true, armed: true };
   },
   pickStart(message) {
     if (pickerActive) pickStop();
@@ -893,8 +1210,11 @@ function onHostMessage(event) {
     if (Number.isFinite(message.quietMs)) cfg.quietMs = Math.min(20000, Math.max(300, message.quietMs));
     cfg.inputSel = typeof message.inputSel === 'string' ? message.inputSel.slice(0, 300) : '';
     cfg.sendSel = typeof message.sendSel === 'string' ? message.sendSel.slice(0, 300) : '';
+    cfg.anchorSel = typeof message.anchorSel === 'string' ? message.anchorSel.slice(0, 300) : '';
     cfg.outputSel = typeof message.outputSel === 'string' ? message.outputSel.slice(0, 300) : '';
     cfg.hideSelectors = typeof message.hideSelectors === 'string' ? message.hideSelectors.slice(0, 2000) : '';
+    cfg.endMark = typeof message.endMark === 'string' ? message.endMark.slice(0, 80) : '';
+    cfg.endMarkRequired = message.endMarkRequired === true;
     hideSelectorList = splitCssSelectors(cfg.hideSelectors);
     hideConfiguredElements();
     composer = null;
@@ -914,6 +1234,29 @@ function onHostMessage(event) {
 }
 
 // ───────────── запуск ─────────────
+
+// Страховочный скан по таймеру. Наблюдатель мутаций не видит изменений внутри
+// shadow root (для сайта на веб-компонентах новый ответ не вызовет ни одного
+// события) и изменений атрибутами, а таймеры фоновой вкладки иногда тормозят.
+// Раз в две секунды страница перепроверяется: текст изменился — это активность
+// (скан и переоценка тишины); ждём ответа, а текст стоит — это уже повод
+// объявить тишину и поискать ответ. Так появление блока не зависит только
+// от событий наблюдателя.
+function heartbeat() {
+  heartbeatTimer = 0;
+  const text = collectText().text;
+  if (text !== lastHeartbeatText) {
+    lastHeartbeatText = text;
+    onActivity();
+  } else if (sentAt && !responseSent) {
+    // Текст стоит на месте — переоценка тишины: маркер конца, приметы генерации,
+    // поиск ответа. onQuiet сам запускает скан и объявляет тишину панелям.
+    onQuiet();
+  } else {
+    scheduleScan();
+  }
+  heartbeatTimer = setTimeout(heartbeat, 2000);
+}
 
 function start() {
   webview.addEventListener('message', onHostMessage);
@@ -937,6 +1280,7 @@ function start() {
   document.addEventListener('pointerdown', markTrigger, true);
   post({ t: 'hello', url: location.href });
   scheduleScan();
+  heartbeatTimer = setTimeout(heartbeat, 2000);
 }
 
 // Нажат Enter или кнопка: возможно, сейчас уйдёт сообщение. Текст страницы запоминается
@@ -948,6 +1292,7 @@ function markTrigger() {
   if (text) {
     previousComposer = text;
     pendingBefore = new WeakSet(collectText().nodes);
+    pendingKeys = collectBlockKeys();
     pendingHref = location.href;
   }
   for (const delay of [50, 300, 1000, 2500]) setTimeout(noteComposer, delay);

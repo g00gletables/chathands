@@ -48,6 +48,9 @@ button.danger-soft { background: #e1bebe; border-color: #b98585; color: #641e1e;
 button.danger-soft:hover:not(:disabled) { background: #d7aaaa; border-color: var(--bad); }
 button.warning { background: #e2d1a7; border-color: #b89c5d; color: #49360e; }
 button.warning:hover:not(:disabled) { background: #d8c48f; border-color: var(--warn); }
+/* Кнопка-якорь без выбранного якоря: приглушённый жёлтый, яркость — под палитру success/warning. */
+button.anchor-unset { background: #ece58f; border-color: #aaa24a; color: #453f0d; }
+button.anchor-unset:hover:not(:disabled) { background: #e2d97a; border-color: var(--warn); }
 button.pressed { background: #d9e6ff; border-color: var(--accent); color: #123f87; font-weight: 700; box-shadow: inset 0 0 0 1px var(--accent); }
 button.ghost { border-color: transparent; background: #d5dde8; color: var(--muted); padding: 2px 6px; }
 button.ghost:hover:not(:disabled) { background: #c2d0df; border-color: #9fb1c6; color: var(--text); }
@@ -56,6 +59,11 @@ textarea { resize: vertical; }
 .row { display: flex; gap: 6px; align-items: center; }
 .row.wrap { flex-wrap: wrap; }
 .grow { flex: 1 1 auto; min-width: 0; }
+.spacer { flex: 1 1 0; }
+.stepper-value { min-width: 26px; text-align: center; font-weight: 600; }
+/* Строка «Пауза, с»: без сжатия и переносов — надпись не рвётся на две строки. */
+.pause-line { gap: 8px; flex: none; white-space: nowrap; min-width: max-content; }
+.pause-input { width: 60px; flex: none; }
 .card { background: var(--card); border: 1px solid #93a2b6; border-radius: 7px; padding: 9px 10px; display: flex; flex-direction: column; gap: 7px; box-shadow: 0 2px 5px #17203322; }
 .workspace { background: #e6ebf2; border-color: #8396ad; }
 .mode { background: #e8eee8; border-color: #8a9d84; }
@@ -97,10 +105,26 @@ textarea { resize: vertical; }
 .toast .toast-close { background: none; border: none; color: var(--muted); cursor: pointer; padding: 0 4px; font-size: 16px; line-height: 1; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: translateY(0); } }
 .pause-field { width: min(100%, 230px); }
+/* Выбор модели в карточке диалога: список и его кнопка-якорь — один цельный блок.
+   Блоки переносятся только целиком. Списки строго одинаковой жёсткой ширины (как поля
+   «Ответов участника»): раньше ширина зависела и от имени модели, и от ширины кнопки
+   якоря («✓ Якорь» шире «Якорь», и селект с flex 1 1 0 отступал на её величину). */
+.dialogue-models { align-items: flex-start; }
+.dialogue-model { flex: 1 1 auto; min-width: 312px; display: flex; flex-direction: column; gap: 2px; }
+.dialogue-model-select { flex: 0 0 auto; width: min(100%, 230px); }
 .settings { background: #e9ebef; border-color: #8d9aac; }
-.card-title { font-weight: 700; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; margin-top: 4px; }
+.card-title { font-weight: 700; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; margin-top: 4px; display: flex; align-items: center; gap: 6px; }
+.card-title .help-dot { margin-left: auto; }
 .top { display: flex; flex-direction: column; gap: 4px; }
+/* Кнопка «Скрыть» в шапке (и любая текстовая кнопка рядом со списком подключений):
+   не сжимается и не переносится на две строки — высота как у соседних кнопок;
+   недостающее место отнимается у растущего списка моделей. */
+button.top-fixed { white-space: nowrap; flex: 0 0 auto; }
 .url, .path { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Строка адреса в редактируемом виде: глобальный input тянет width:100% — в гибкой строке
+   берёт свою долю места, как список подключений рядом. */
+.url-input { flex: 1 1 auto; min-width: 0; width: auto; font-size: 12px; }
+.deliver-live { color: var(--accent, #526f98); }
 .path { font-size: 13px; color: var(--text); direction: rtl; text-align: left; }
 .path.empty { color: var(--warn); direction: ltr; }
 .hint { color: var(--muted); font-size: 12px; }
@@ -117,14 +141,21 @@ textarea { resize: vertical; }
 .ask[data-risk="delete"], .ask[data-risk="exec"], .ask[data-risk="url"] { border-color: var(--warn); }
 .ask-head { font-size: 12px; color: var(--muted); }
 .ask-title { font-weight: 650; font-size: 15px; }
+.ask-desc { font-size: 12px; color: var(--muted); }
 .ask-note { font-size: 12px; color: var(--warn); }
 pre { margin: 0; font: 12px/1.35 Consolas, "Cascadia Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ask-subject, .preview, .out, .arg-value, .log { background: #f1f4f8; border: 1px solid #a2b0c3; border-radius: 6px; padding: 6px 8px; max-height: 260px; overflow: auto; }
 .entry { background: #f5f6f8; border: 1px solid #93a2b6; border-left-width: 5px; border-radius: 7px; padding: 9px 10px; display: flex; flex-direction: column; gap: 7px; box-shadow: 0 2px 5px #1720331f; }
 .entry.st-waiting { border-left-color: #526f98; background: #edf1f6; }
-.entry.st-running, .entry.st-queued { border-left-color: #a17a35; background: #f4f0e7; }
+.entry.st-running, .entry.st-queued { border-left-color: #2e7d32; background: #e3f2e6; }
+.entry.st-running { animation: pulse-running 1.6s ease-in-out infinite; }
+@keyframes pulse-running { 0%, 100% { box-shadow: 0 2px 5px #1720331f; } 50% { box-shadow: 0 0 0 3px #2e7d3233, 0 2px 5px #1720331f; } }
+.step-help { font-size: 11px; color: var(--muted); }
 .entry.st-done { border-left-color: #557d5b; background: #edf2ed; }
-.entry.st-failed, .entry.st-invalid, .entry.st-rejected { border-left-color: #9a5757; background: #f4ecec; }
+/* Ошибка краснеет на самом шаге (крестик и строка ошибки), карточка целиком — нет:
+   остальные шаги выполнены, комплекс отработал. Красным остаются только неверный
+   блок (цепочка не выполнялась) и отклонённый вами. */
+.entry.st-invalid, .entry.st-rejected { border-left-color: #9a5757; background: #f4ecec; }
 .entry-head { display: flex; gap: 8px; align-items: center; }
 .entry-head .ghost { margin-left: auto; }
 .badge { font-size: 12px; padding: 1px 8px; border-radius: 10px; background: #e5e9ef; color: #303c4e; font-weight: 600; }
@@ -133,14 +164,17 @@ pre { margin: 0; font: 12px/1.35 Consolas, "Cascadia Mono", monospace; white-spa
 .step { display: grid; grid-template-columns: 18px 1fr; column-gap: 4px; }
 .step > :not(.mark):not(.summary) { grid-column: 2; margin-top: 3px; }
 .step .summary { overflow-wrap: anywhere; }
-.s-ok .mark { color: var(--ok); } .s-error .mark { color: var(--bad); } .s-running .mark { color: var(--warn); } .s-skipped { color: var(--muted); }
+.s-ok .mark { color: var(--ok); } .s-error .mark { color: var(--bad); } .s-running .mark { color: var(--ok); } .s-skipped { color: var(--muted); }
 .step-error { color: var(--bad); font-size: 12px; overflow-wrap: anywhere; }
 .arg { display: flex; flex-direction: column; gap: 2px; }
 .arg-name { font-size: 11px; color: var(--muted); }
 .empty { color: var(--muted); text-align: center; padding: 16px 8px; }
 .journal summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 600; }
 .field { display: flex; flex-direction: column; gap: 2px; }
-.field-label { font-size: 12px; color: var(--muted); font-weight: 600; }
+.field-inline { display: flex; gap: 6px; align-items: center; }
+.field-inline input { flex: 1; min-width: 0; }
+.field-inline button { flex: none; white-space: nowrap; }
+.field-label { font-size: 12px; color: var(--muted); font-weight: 600; display: flex; align-items: center; gap: 5px; }
 .check { display: flex; gap: 6px; align-items: flex-start; }
 .editor { display: flex; flex-direction: column; gap: 6px; border: 1px dashed #97a3b4; border-radius: 6px; padding: 8px; background: #f7f9fc; }
 .editor details { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
@@ -150,3 +184,19 @@ pre { margin: 0; font: 12px/1.35 Consolas, "Cascadia Mono", monospace; white-spa
 .profile-row { border-bottom: 1px solid #dce2ea; padding: 2px 0; }
 .sandbox-frame { display: none; }
 .copy-buffer { position: fixed; left: -1000px; top: 0; width: 10px; height: 10px; opacity: 0; }
+
+/* Модальное подтверждение: целиком внутри панели */
+.row.center { justify-content: center; }
+.clear-cards { margin-bottom: 10px; }
+.clear-cards button { padding: 5px 12px; }
+.modal-backdrop { position: fixed; inset: 0; z-index: 20000; background: #17203388; display: grid; place-items: center; padding: 8px; }
+.modal { background: var(--card); border: 2px solid var(--accent); border-radius: 8px; padding: 12px; width: min(100%, 360px); max-height: 100%; overflow: auto; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 4px 16px #17203355; }
+.modal-text { overflow-wrap: anywhere; font-size: 14px; }
+/* Справка «кружочка с "?"»: круглая кнопка и окно с читаемым абзацным текстом */
+.help-dot { width: 22px; height: 22px; min-width: 22px; padding: 0; border-radius: 50%; font-size: 13px; line-height: 1; color: var(--muted); border-color: #8b99ac; background: #e3eaf3; }
+.help-dot:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); background: #d9e6ff; }
+.help-modal { width: min(100%, 480px); }
+.help-modal .modal-title { font-weight: 700; font-size: 15px; }
+.help-text { white-space: pre-line; max-height: 60vh; overflow: auto; }
+.anchor-remember { margin-left: auto; }
+.anchor-remember span { font-size: 12px; color: var(--muted); white-space: nowrap; }

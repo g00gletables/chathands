@@ -5,6 +5,7 @@ export function h(tag, props = {}, ...children) {
     if (value === undefined || value === null || value === false) continue;
     if (key === 'class') el.className = value;
     else if (key === 'text') el.textContent = value;
+    else if (key === 'style') el.style.cssText = value; // CSSOM: собственная CSP панели запрещает style-атрибут
     else if (key === 'dataset') Object.assign(el.dataset, value);
     else if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
     else if (['value', 'checked', 'disabled', 'selected', 'title', 'type', 'placeholder', 'rows', 'open', 'hidden', 'name'].includes(key)) el[key] = value;

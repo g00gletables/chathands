@@ -45,7 +45,8 @@ test('запуск программ: панель спрашивает перв�
   assert.equal(decide('semi', act('exec', { hostAsks: true })), 'ask');
   assert.equal(decide('auto', act('exec', { hostAsks: true })), 'ask');
   assert.equal(decide('manual', act('exec', { hostAsks: true })), 'ask');
-  // «Разрешить всё в блоке» покрывает и запуск программы, но окно Windows хост всё равно покажет.
+  // «Разрешить всё в блоке» покрывает и запуск программы; панель передаёт хосту отметку
+  // подтверждения, и окно Windows перед таким запуском не показывается (Б-7 ТЗ).
   assert.equal(decide('semi', act('exec', { hostAsks: true }), { all: true }), 'allow');
 });
 

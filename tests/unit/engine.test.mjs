@@ -8,6 +8,7 @@ import { RESULT_MARK } from '../../web/shared/result.js';
 import { EXAMPLE } from '../../web/shared/prompt.js';
 import { scanBlocks } from '../../web/shared/blocks.js';
 import { defaultProfiles } from '../../web/shared/profiles.js';
+import { DELIVER_TIMEOUT_MS } from '../../web/shared/engine.js';
 
 const results = (text) => text.split('\n').map((line) => JSON.parse(line.slice(RESULT_MARK.length + 1)));
 const block = (id, steps, extra = {}) => blockText({ id: String(id), steps, ...extra });
@@ -55,9 +56,11 @@ test('диалог: Модель 1 начинает, ответы чередую
     assert.equal(t.engine.state.conversation.turn, 2);
     assert.deepEqual(t.engine.state.conversation.transcript.map((item) => item.name), ['ChatGPT', 'Claude']);
     assert.match(t.chat.sentTexts[0], /Тема для обсуждения/);
-    assert.match(t.chat.sentTexts[0], /Модель 1/);
+    assert.match(t.chat.sentTexts[0], /Ты — ChatGPT\./, 'в промпте имя модели вместо «Модель 1»');
+    assert.match(t.chat.sentTexts[0], /Собеседник — Claude/, 'модели представлены друг другу по имени');
     assert.match(t.chat.sentTexts[1], /Ответ модели 1/);
-    assert.match(t.chat.sentTexts[1], /Модель 2/);
+    assert.match(t.chat.sentTexts[1], /Ты — Claude\./);
+    assert.match(t.chat.sentTexts[1], /Собеседник — ChatGPT/);
     assert.equal(t.engine.state.entries.length, 0, 'блоки команд из реплик в режиме диалога игнорируются');
     await t.clock.advance(1000);
     await settle();
@@ -88,12 +91,12 @@ test('диалог: после первого обмена отправляет�
       if (t.engine.state.conversation.turn > 0 && t.engine.state.conversation.turn < 4) await t.clock.advance(1000);
     }
     assert.equal(t.engine.state.conversation.turn, 4, 'диалог дошёл до 4 ходов');
-    // Ход 1 (Модель 1, ChatGPT) — полный промпт с темой.
+    // Ход 1 (ChatGPT) — полный промпт с темой и именами участников.
     assert.match(t.chat.sentTexts[0], /Тема/);
-    assert.match(t.chat.sentTexts[0], /Модель 1/);
-    // Ход 2 (Модель 2, Claude) — полный промпт с репликой 1.
+    assert.match(t.chat.sentTexts[0], /ChatGPT/);
+    // Ход 2 (Claude) — полный промпт с репликой 1.
     assert.match(t.chat.sentTexts[1], /Реплика 1/);
-    assert.match(t.chat.sentTexts[1], /Модель 2/);
+    assert.match(t.chat.sentTexts[1], /Claude/);
     // Ход 3 (Модель 1 снова) — упрощённый: последняя реплика с подписью + напоминание про маркеры.
     assert.ok(t.chat.sentTexts[2].startsWith('Claude:\nРеплика 2'), 'ход 3 — последняя реплика с подписью автора');
     assert.doesNotMatch(t.chat.sentTexts[2], /Тема/, 'в упрощённом ходе темы и старых реплик нет');
@@ -160,7 +163,7 @@ test('Совет: учитывает число ответов участник�
   try {
     t.engine.state.profiles.find((item) => item.id === 'chatgpt').outputSel = '.answer';
     t.engine.state.profiles.find((item) => item.id === 'claude').outputSel = '.answer';
-    await t.engine.updateSettings({ experimentalModes: true, interactionMode: 'dialogue', dialogueIsCouncil: true, dialoguePauseSeconds: 1, councilRepliesA: 2, councilRepliesB: 1 });
+    await t.engine.updateSettings({ experimentalModes: true, interactionMode: 'dialogue', dialogueIsCouncil: true, dialoguePauseSeconds: 1, councilReplies: 2 });
     const openedUrls = [];
     let sends = 0;
     t.host.state.onChatOpen = (url) => {
@@ -169,25 +172,118 @@ test('Совет: учитывает число ответов участник�
     };
     t.host.state.onChatSubmit = () => {
       sends += 1;
-      const url = sends === 2 ? 'https://claude.ai/chat/council-b' : 'https://chatgpt.com/c/council-a';
+      const url = sends % 2 === 0 ? 'https://claude.ai/chat/council-b' : 'https://chatgpt.com/c/council-a';
       t.engine.handleEvent('chatnav', [url, '0', '0']);
       t.chat.emit({ t: 'response', text: `Позиция ${sends}` });
     };
     assert.equal(await t.engine.startDialogue('Тема для Совета'), true);
-    for (let i = 0; i < 50 && t.engine.state.conversation.turn < 4; i += 1) {
+    for (let i = 0; i < 50 && t.engine.state.conversation.turn < 5; i += 1) {
       await settle(5);
-      if (t.engine.state.conversation.turn > 0 && t.engine.state.conversation.turn < 4) await t.clock.advance(1000);
+      if (t.engine.state.conversation.turn > 0 && t.engine.state.conversation.turn < 5) await t.clock.advance(1000);
     }
-    assert.equal(t.engine.state.conversation.turn, 4);
+    assert.equal(t.engine.state.conversation.turn, 5, '4 реплики спора (по 2 у каждой) + итог председателя');
     assert.equal(t.engine.state.conversation.active, false);
-    assert.equal(t.engine.state.conversation.result, 'Позиция 4');
-    assert.deepEqual(t.engine.state.conversation.transcript.map((item) => item.name), ['ChatGPT', 'Claude', 'ChatGPT', 'ChatGPT']);
-    assert.match(t.chat.sentTexts[3], /Тема для Совета/);
-    assert.match(t.chat.sentTexts[3], /Позиция 1/);
-    assert.match(t.chat.sentTexts[3], /Позиция 2/);
-    assert.match(t.chat.sentTexts[3], /Позиция 3/);
-    assert.match(t.chat.sentTexts[3], /председатель Совета/i);
+    assert.equal(t.engine.state.conversation.result, 'Позиция 5');
+    assert.deepEqual(t.engine.state.conversation.transcript.map((item) => item.name), ['ChatGPT', 'Claude', 'ChatGPT', 'Claude', 'ChatGPT']);
+    assert.match(t.chat.sentTexts[4], /Тема для Совета/);
+    assert.match(t.chat.sentTexts[4], /Позиция 1/);
+    assert.match(t.chat.sentTexts[4], /Позиция 4/);
+    assert.match(t.chat.sentTexts[4], /председатель Совета/i);
+    assert.match(t.chat.sentTexts[0], /[Нн]е хвали собеседника/, 'в промптах Совета есть запрет нахваливания');
     assert.ok(openedUrls.includes('https://chatgpt.com/c/council-a'), 'Совет возвращается в сохранённый чат участника 1');
+    // Просмотр: решение Совета — одно сообщение (блок «Итог Совета» в начале),
+    // обсуждение под ним; итоговая реплика председателя не дублируется.
+    await t.engine.openView();
+    const html = t.host.state.viewHtml;
+    assert.equal((html.match(/Итог Совета/g) ?? []).length, 1, 'блок «Итог Совета» один');
+    assert.equal((html.match(/Позиция 5/g) ?? []).length, 1, 'решение Совета показано один раз');
+    assert.equal(html.indexOf('Итог Совета') < html.indexOf('Позиция 1'), true, 'решение — в начале, обсуждение под ним');
+    for (const text of ['Позиция 1', 'Позиция 2', 'Позиция 3', 'Позиция 4']) assert.ok(html.includes(text), `обсуждение на месте: ${text}`);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('Совет: смена ролей — поровну защиты и оппозиции, итог председателя последним', async () => {
+  const t = await createRig();
+  try {
+    t.engine.state.profiles.find((item) => item.id === 'chatgpt').outputSel = '.answer';
+    t.engine.state.profiles.find((item) => item.id === 'claude').outputSel = '.answer';
+    await t.engine.updateSettings({ experimentalModes: true, interactionMode: 'dialogue', dialogueIsCouncil: true, councilRoles: true, dialoguePauseSeconds: 1, councilReplies: 2 });
+    let sends = 0;
+    t.host.state.onChatOpen = (url) => { t.chat.hello(); };
+    t.host.state.onChatSubmit = () => {
+      sends += 1;
+      const url = sends % 2 === 0 ? 'https://claude.ai/chat/council-b' : 'https://chatgpt.com/c/council-a';
+      t.engine.handleEvent('chatnav', [url, '0', '0']);
+      t.chat.emit({ t: 'response', text: `Реплика ${sends}` });
+    };
+    assert.equal(await t.engine.startDialogue('Спорная тема'), true);
+    for (let i = 0; i < 50 && t.engine.state.conversation.turn < 5; i += 1) {
+      await settle(5);
+      if (t.engine.state.conversation.turn > 0 && t.engine.state.conversation.turn < 5) await t.clock.advance(1000);
+    }
+    assert.equal(t.engine.state.conversation.turn, 5, 'минимальный круг: 4 реплики спора, пятая — вывод');
+    // Роли: первая защищает, вторая оппонирует; после смены — наоборот; итог у председателя.
+    assert.match(t.chat.sentTexts[0], /защитник/);
+    assert.match(t.chat.sentTexts[1], /оппонент/);
+    assert.match(t.chat.sentTexts[2], /Роли поменялись/);
+    assert.match(t.chat.sentTexts[2], /оппонент/, 'первая модель после смены — оппонент');
+    assert.match(t.chat.sentTexts[3], /Роли поменялись/);
+    assert.match(t.chat.sentTexts[3], /защитник/, 'вторая модель после смены — защитник');
+    assert.match(t.chat.sentTexts[4], /председатель Совета/i);
+    assert.deepEqual(t.engine.state.conversation.transcript.map((item) => item.speaker), ['A', 'B', 'A', 'B', 'A'], 'ходы чередуются строго');
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('Совет: сброс забывает вкладки бесед, чистит историю и открывает начальные страницы', async () => {
+  const t = await createRig();
+  try {
+    t.engine.state.profiles.find((item) => item.id === 'chatgpt').outputSel = '.answer';
+    t.engine.state.profiles.find((item) => item.id === 'claude').outputSel = '.answer';
+    await t.engine.updateSettings({ experimentalModes: true, interactionMode: 'dialogue', dialogueIsCouncil: true, dialoguePauseSeconds: 1 });
+    const openedUrls = [];
+    let sends = 0;
+    t.host.state.onChatOpen = (url) => {
+      openedUrls.push(url);
+      t.chat.hello();
+    };
+    t.host.state.onChatSubmit = () => {
+      sends += 1;
+      // Адрес беседы подсказывает профиль, который сейчас говорит: страница после
+      // ответа получает свой разговор, у каждой модели свой сайт.
+      const url = t.engine.state.settings.profileId === 'claude' ? 'https://claude.ai/chat/council-b' : 'https://chatgpt.com/c/council-a';
+      t.engine.handleEvent('chatnav', [url, '0', '0']);
+      t.chat.emit({ t: 'response', text: `Позиция ${sends}` });
+    };
+    assert.equal(await t.engine.startDialogue('Тема для Совета'), true);
+    for (let i = 0; i < 50 && t.engine.state.conversation.turn < 5; i += 1) {
+      await settle(5);
+      if (t.engine.state.conversation.turn > 0 && t.engine.state.conversation.turn < 5) await t.clock.advance(1000);
+    }
+    assert.ok(openedUrls.includes('https://chatgpt.com/c/council-a'), 'без сброса Совет возвращается в сохранённую беседу');
+    await t.engine.resetConversation();
+    assert.equal(t.engine.state.conversation.active, false);
+    assert.equal(t.engine.state.conversation.turn, 0);
+    assert.equal(t.engine.state.conversation.transcript.length, 0, 'история обсуждения очищена');
+    assert.ok(t.engine.state.journal.some((line) => line.includes('сброшено')), 'сброс отмечен в журнале');
+    assert.equal(openedUrls[openedUrls.length - 1], 'https://chatgpt.com/', 'текущая страница сразу ушла на начальную');
+    // Новый запрос: модели открываются на начальных страницах, прежние беседы не открываются.
+    const afterReset = openedUrls.length;
+    assert.equal(await t.engine.startDialogue('Новая тема для Совета'), true);
+    for (let i = 0; i < 50 && t.engine.state.conversation.turn < 2; i += 1) {
+      await settle(5);
+      if (t.engine.state.conversation.turn > 0 && t.engine.state.conversation.turn < 2) await t.clock.advance(1000);
+    }
+    t.engine.stopDialogue();
+    const fresh = openedUrls.slice(afterReset);
+    assert.ok(fresh.includes('https://claude.ai/'), 'вторая модель открыта на начальной странице');
+    for (const url of fresh) {
+      assert.ok(!url.includes('/c/council-a') && !url.includes('/chat/council-b'), `старая беседа не открылась: ${url}`);
+    }
+    assert.match(t.chat.sentTexts.find((text) => text.includes('Новая тема для Совета')), /Тема запроса Совету/, 'новый запрос отправлен');
   } finally {
     t.cleanup();
   }
@@ -253,6 +349,14 @@ test('сами не выполняются: блок пользователя, �
     t.chat.blocks(block('ai', [['fs.write', 'ai.txt', 'x']]));
     await settle();
     assert.equal(t.engine.state.entries.length, count);
+    // Перерисовка чуть меняет пробелы внутри блока — дедупликация не должна
+    // от этого зависеть: блок с тем же содержимым, но в другой разметке,
+    // тоже считается повтором.
+    t.chat.blocks({ text: '{"id":"ai",  "steps":\t[["fs.write","ai.txt","x"]] }', own: false, after: true, n: 2 });
+    t.chat.quiet();
+    await settle();
+    assert.equal(t.engine.state.entries.filter((e) => e.id === 'ai').map((e) => e.status).join(), 'done,duplicate,duplicate');
+    assert.equal(readFileSync(file(t, 'ai.txt'), 'utf8'), 'изменено', 'повтор с изменёнными пробелами не выполнялся');
     // Вручную запустить можно любой.
     t.engine.runEntry(t.entry('old').uid);
     await settle();
@@ -263,18 +367,148 @@ test('сами не выполняются: блок пользователя, �
   }
 });
 
+test('нумерация блоков: каждая инструкция выдаёт новую тысячу стартовых номеров', async () => {
+  const t = await createRig({ mode: 'auto' });
+  try {
+    await t.engine.sendPrompt('start');
+    await t.engine.sendPrompt('start');
+    await settle();
+    assert.match(t.chat.sentTexts[0], /НУМЕРАЦИЯ[\s\S]*с 1000: первый блок — id "1000"/, 'первая инструкция — старт с 1000');
+    assert.match(t.chat.sentTexts[1], /НУМЕРАЦИЯ[\s\S]*с 2000: первый блок — id "2000"/, 'вторая инструкция — старт с 2000');
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('маркер конца ответа уходит агенту, «тихий переезд» останавливает автоматику и ждёт решения', async () => {
+  const t = await createRig({ mode: 'auto' });
+  try {
+    t.chat.hello();
+    await t.engine.sendPrompt('start');
+    await settle();
+    assert.match(t.chat.cfg.endMark, /^@@END\([a-z0-9]{6}\)$/, 'токен конца ответа в cfg агента');
+    assert.ok(t.chat.sentTexts[0].includes(t.chat.cfg.endMark), 'инструкция содержит маркер конца');
+    const escaped = t.chat.cfg.endMark.replaceAll('(', '\\(').replaceAll(')', '\\)');
+    assert.match(t.chat.sentTexts[0], new RegExp(`9\\. [\\s\\S]*${escaped}`), 'маркер в правиле 9 инструкции');
+    const count = t.chat.sentTexts.length;
+    t.chat.moved();
+    await settle();
+    assert.equal(t.chat.sentTexts.length, count, 'после смены разговора ничего не отправляется само: это может быть ручной переход в другой чат');
+    assert.equal(t.engine.state.hold, true, 'автоматика остановлена предохранителем');
+    assert.ok(t.engine.state.unsent, 'последнее сообщение ждёт в карточке «Не отправлено»');
+    assert.equal(t.engine.state.unsent.text, t.chat.sentTexts[0], 'в карточке именно последнее наше сообщение');
+    await t.engine.resendUnsent();
+    await settle();
+    assert.equal(t.chat.sentTexts.length, count + 1, 'решение пользователя отправляет сообщение');
+    assert.equal(t.chat.sentTexts.at(-1), t.chat.sentTexts[0], 'повторяется именно последнее наше сообщение');
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('конец ответа — сигнал для всех: без инструкции агент получает общий маркер @@END', async () => {
+  const t = await createRig({ mode: 'auto' });
+  try {
+    t.chat.hello();
+    await settle();
+    assert.equal(t.chat.cfg.endMark, '@@END', 'без токена агенту уходит общий маркер @@END — конец ответа признаётся в любом режиме');
+    await t.engine.sendPrompt('start');
+    await settle();
+    assert.match(t.chat.cfg.endMark, /^@@END\([a-z0-9]{6}\)$/, 'после инструкции маркер становится персональным (с кодом)');
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('тишина с маркером конца (sealed): результат уходит сразу, хотя сайт «ещё генерирует» и якорь не активен', async () => {
+  const t = await createRig({ mode: 'auto' });
+  try {
+    t.chat.userSends('создай файл');
+    // Как обновлённый Qwen после готового ответа: примета генерации ещё на месте,
+    // кнопка-якорь не активна. Без sealed доставка ждала бы их (до 15 секунд), с
+    // sealed — модель уже объявила конец ответа маркером, и результат уезжает немедленно.
+    t.chat.generating = true;
+    t.chat.anchorReady = false;
+    t.chat.anchorSel = '#voice';
+    t.chat.blocks(block('se', [['fs.write', 'sealed.txt', 'готово']]));
+    t.chat.quiet('', true);
+    await settle();
+    assert.equal(t.entry('se').status, 'done', 'блок выполнен');
+    assert.equal(t.chat.sentTexts.length, 2, 'результат отправлен без ожидания примет покоя');
+    assert.ok(!t.chat.requests.includes('isGenerating'), 'приметы генерации не запрашивались');
+    assert.ok(!t.chat.requests.includes('anchorReady'), 'якорь не запрашивался');
+    assert.ok(t.engine.state.journal.some((line) => line.includes('маркер конца ответа')), 'в журнале видно, почему вставка не ждала');
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('«разрешить всё в этом блоке» на запуске покрывает запуски следующих блоков до своего сообщения', async () => {
+  const t = await createRig({ mode: 'auto', policy: 'ask' });
+  try {
+    t.host.state.runHandler = (command) => ({ code: 0, out: `выполнено: ${command}` });
+    // Заранее заданных ответов окну Windows нет: если бы хост или панель спросили, шаг упал бы с denied.
+    t.chat.userSends();
+    t.chat.blocks(block(1, [['run', 'echo 1']]));
+    t.chat.quiet();
+    await settle();
+    assert.equal(t.engine.state.ask.action.detail, 'echo 1');
+    t.engine.answer(t.engine.state.ask.uid, 'approve-all');
+    await settle();
+    assert.equal(t.entry(1).status, 'done');
+    // Протокол приносит каждую команду отдельным блоком — без гранта на обмен
+    // подтверждать пришлось бы каждый.
+    t.chat.blocks(block(2, [['run', 'echo 2']]));
+    t.chat.quiet();
+    await settle();
+    assert.equal(t.engine.state.ask, null, 'второй блок с запуском не спрашивает');
+    assert.equal(t.entry(2).status, 'done');
+    t.chat.blocks(block(3, [['run', 'echo 3']]));
+    t.chat.quiet();
+    await settle();
+    assert.equal(t.engine.state.ask, null, 'третий блок тоже не спрашивает');
+    assert.equal(t.entry(3).status, 'done');
+    // Своё сообщение в чат снимает грант: следующий запуск снова спрашивает.
+    t.chat.userSends();
+    t.chat.blocks(block(4, [['run', 'echo 4']]));
+    t.chat.quiet();
+    await settle();
+    assert.equal(t.engine.state.ask?.action.detail, 'echo 4', 'после своего сообщения грант снят');
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('с правами администратора «разрешить всё» на запуски следующих блоков не распространяется', async () => {
+  const t = await createRig({ mode: 'auto', policy: 'ask' });
+  try {
+    t.host.state.runHandler = (command) => ({ code: 0, out: `выполнено: ${command}` });
+    t.engine.state.hello.elevated = true;
+    t.chat.userSends();
+    t.chat.blocks(block(1, [['run', 'echo 1'], ['run', 'echo 2']], { onError: 'continue' }));
+    t.chat.quiet();
+    await settle();
+    assert.equal(t.engine.state.ask.action.detail, 'echo 1');
+    t.engine.answer(t.engine.state.ask.uid, 'approve-all');
+    await settle();
+    assert.equal(t.engine.state.ask?.action.detail, 'echo 2', 'каждый запуск с повышенными правами спрашивается отдельно');
+  } finally {
+    t.cleanup();
+  }
+});
+
 test('образец из инструкции не выполняется, даже если страница о нём промолчала', async () => {
   const t = await createRig({ mode: 'auto' });
   try {
     await t.engine.sendPrompt('start');
     await settle();
-    assert.match(t.chat.sentTexts[0], /^Ты уже подключён и работаешь через инструмент ChatHands/);
+    assert.match(t.chat.sentTexts[0], /^Дальнейшее общение в этом чате ведётся по протоколу ChatHands/);
     assert.equal(t.engine.state.settings.introDone, true);
     // Сайт показал наше сообщение; сценарий страницы не пометил блок как «свой».
-    t.chat.blocks({ text: scanBlocks(EXAMPLE)[0].json.replaceAll(',', ', '), own: false, after: true });
+    t.chat.blocks({ text: scanBlocks(EXAMPLE)[0].json, own: false, after: true });
     t.chat.quiet();
     await settle();
-    assert.equal(t.entry(0).status, 'own');
+    assert.equal(t.engine.state.entries.length, 0, 'пустой образец не создаёт карточку');
     assert.equal(t.chat.sentTexts.length, 1, 'в ответ на образец ничего не отправлено');
   } finally {
     t.cleanup();
@@ -441,6 +675,50 @@ test('запуск программ: панель спрашивает перв�
     t.engine.answer(t.engine.state.ask.uid, 'approve');
     await settle();
     assert.equal(results(t.chat.sentTexts[3])[0].steps[0].error, 'run_disabled');
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('«разрешить всё в этом блоке» снимает и окно Windows хоста', async () => {
+  const t = await createRig({ mode: 'auto', policy: 'ask' });
+  try {
+    t.host.state.runHandler = (command) => ({ code: 0, out: `выполнено: ${command}` });
+    // Заранее заданных ответов окну Windows нет: если бы хост спросил, шаг упал бы с denied.
+    t.chat.userSends();
+    t.chat.blocks(block(1, [['run', 'echo 1'], ['run', 'echo 2']]));
+    t.chat.quiet();
+    await settle();
+    assert.equal(t.engine.state.ask.action.detail, 'echo 1');
+    t.engine.answer(t.engine.state.ask.uid, 'approve-all');
+    await settle();
+    // Ни панель, ни хост больше не спрашивают: оба запуска покрыты грантом на блок.
+    assert.equal(t.engine.state.ask, null, 'панель не спрашивает о втором запуске');
+    assert.equal(t.host.state.asked.length, 0, 'хост не показывает окно Windows');
+    assert.equal(t.entry(1).status, 'done');
+    const [reply] = results(t.chat.sentTexts[1]);
+    assert.deepEqual(reply.steps.map((s) => s.out), ['выполнено: echo 1', 'выполнено: echo 2']);
+    // Одиночное «Разрешить» окно Windows сохраняет — это проверяет предыдущий тест.
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('«Выполнить» на блоке снимает окно Windows для его запусков', async () => {
+  const t = await createRig({ mode: 'manual', policy: 'ask' });
+  try {
+    t.host.state.runHandler = (command) => ({ code: 0, out: `выполнено: ${command}` });
+    t.chat.userSends();
+    t.chat.blocks(block(1, [['run', 'echo 1'], ['run', 'echo 2']]));
+    t.chat.quiet();
+    await settle();
+    assert.equal(t.entry(1).status, 'waiting');
+    t.engine.runEntry(t.entry(1).uid);
+    await settle();
+    // Команды были видны в карточке блока: панель не спрашивает, окно Windows тоже.
+    assert.equal(t.engine.state.ask, null, 'панель не спрашивает о запусках одобренного блока');
+    assert.equal(t.host.state.asked.length, 0, 'хост не показывает окно Windows');
+    assert.equal(t.entry(1).status, 'done');
   } finally {
     t.cleanup();
   }
@@ -655,22 +933,34 @@ test('«Стоп»: всё прерывается, в чат ничего не �
     assert.equal(existsSync(file(t, 'c.txt')), false);
     await t.clock.advance(30000);
     assert.equal(t.chat.sentTexts.length, 1, 'и позже тоже ничего');
-    // Остановка во время вопроса.
+    // Новая команда от ИИ не снимает остановку: «Стоп» — предохранитель. Блок виден
+    // карточкой и ждёт ручного решения, ничего не выполняется и не отправляется.
     await t.engine.updateSettings({ mode: 'semi' });
     t.chat.blocks(block(3, [['fs.write', 'd.txt', '4']]));
     await settle();
-    assert.ok(t.engine.state.ask);
-    await t.engine.stop();
-    await settle();
-    assert.equal(t.engine.state.ask, null);
-    assert.equal(t.entry(3).status, 'stopped');
+    assert.equal(t.engine.state.hold, true, 'новая команда от ИИ не снимает остановку');
+    assert.equal(t.entry(3).status, 'stopped', 'блок при остановке не выполняется');
+    assert.equal(t.engine.state.ask, null, 'карточка подтверждения не появляется — автоматика стоит');
     assert.equal(existsSync(file(t, 'd.txt')), false);
+    await t.clock.advance(30000);
+    assert.equal(t.chat.sentTexts.length, 1, 'в чат ничего не отправлено');
+    // «Продолжить» снимает предохранитель: автоматика снова работает, но остановленные
+    // блоки по-прежнему ждут ручного запуска.
+    await t.engine.resume();
+    await settle();
+    assert.equal(t.engine.state.hold, false);
+    assert.equal(t.entry(3).status, 'stopped', 'остановленный блок сам не выполняется');
+    // Ручной запуск («Выполнить») покрывает шаги, которые были видны в списке.
+    t.engine.runEntry(t.entry(3).uid);
+    await settle();
+    assert.equal(t.entry(3).status, 'done', 'после ручного запуска блок выполнен');
+    assert.equal(existsSync(file(t, 'd.txt')), true);
   } finally {
     t.cleanup();
   }
 });
 
-test('не доставленный результат не теряется', async () => {
+test('не доставленный результат не теряется: дописать к своему тексту, отправить только команду', async () => {
   const t = await createRig({ mode: 'auto' });
   try {
     t.chat.userSends();
@@ -681,21 +971,45 @@ test('не доставленный результат не теряется', a
     const unsent = t.engine.state.unsent;
     assert.match(unsent.text, /^@@PC-RESULT \{"id":"1"/);
     assert.match(unsent.reason, /уже есть текст/);
+    assert.equal(unsent.fieldHasText, true, 'поле занято — панель показывает «Отправить только команду»');
     assert.equal(t.chat.composer, 'я как раз печатаю');
     assert.equal(t.chat.sentTexts.length, 1);
-    // Дописать к своему тексту.
+    // Дописать к своему тексту и отправить: клик по кнопке — и есть приказ «отправить».
     await t.engine.appendUnsent();
-    assert.equal(t.chat.composer, `я как раз печатаю\n${unsent.text}`);
+    assert.equal(t.chat.sentTexts.at(-1), `я как раз печатаю\n${unsent.text}`, 'дописанное сообщение ушло в чат само');
+    assert.equal(t.chat.composer, '', 'поле опустело после автоматической отправки');
     assert.equal(t.engine.state.unsent, null);
-    // Отправить ещё раз.
+    // Отправить только команду: набранный текст заменяется, поле очищается и уходит.
     t.chat.composer = 'снова занято';
     t.chat.blocks(block(2, [['fs.list']]));
     t.chat.quiet();
     await settle();
+    assert.equal(t.engine.state.unsent.fieldHasText, true);
+    await t.engine.resendUnsent();
+    await settle();
+    assert.equal(t.engine.state.unsent, null);
+    assert.equal(results(t.chat.sentTexts.at(-1))[0].id, '2', 'результат доставлен');
+    assert.equal(t.chat.composer, '', 'набранный текст удалён: ушла только команда');
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('поле опустело — кнопки возвращаются к «Отправить ещё раз» и «Дописать в поле»', async () => {
+  const t = await createRig({ mode: 'auto' });
+  try {
+    t.chat.userSends();
+    t.chat.composer = 'черновик в поле';
+    t.chat.blocks(block(3, [['fs.list']]));
+    t.chat.quiet();
+    await settle();
+    assert.equal(t.engine.state.unsent.fieldHasText, true);
     t.chat.composer = '';
+    await t.clock.advance(1600); // наблюдатель поля перечитывает его раз в полторы секунды
+    assert.equal(t.engine.state.unsent.fieldHasText, false, 'поле пусто — прежние имена кнопок');
     await t.engine.resendUnsent();
     assert.equal(t.engine.state.unsent, null);
-    assert.equal(results(t.chat.sentTexts.at(-1))[0].id, '2');
+    assert.equal(results(t.chat.sentTexts.at(-1))[0].id, '3');
   } finally {
     t.cleanup();
   }
@@ -913,6 +1227,204 @@ test('рабочая папка, адрес страницы, уведомлен
     const uid = t.engine.state.notices[0].uid;
     t.engine.dismissNotice(uid);
     assert.ok(!t.engine.state.notices.some((n) => n.uid === uid));
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('отказ устаревшей карточки: после своего сообщения — тихая отмена без ошибки в чат', async () => {
+  const t = await createRig({ mode: 'auto', policy: 'ask' });
+  try {
+    t.chat.userSends();
+    t.chat.blocks(block(5001, [['run', 'python script.py']]));
+    await settle();
+    assert.ok(t.engine.state.ask, 'карточка подтверждения появилась');
+    // Пользователь вместо ответа на карточку отправляет своё сообщение.
+    await t.engine.sendCustom('напомню правила: никаких установок без спроса');
+    await settle();
+    assert.equal(t.chat.sentTexts.length, 2);
+    t.chat.busy(); // ИИ начала отвечать на сообщение пользователя
+    const askUid = t.engine.state.ask.uid;
+    t.engine.answer(askUid, 'reject');
+    await settle();
+    assert.equal(t.engine.state.ask, null, 'карточка закрылась');
+    assert.equal(t.entry(5001).status, 'stopped');
+    assert.equal(t.engine.state.pending, 0, 'ошибка отказа не встала в очередь отправки');
+    t.chat.quiet();
+    await settle();
+    await t.clock.advance(25000);
+    assert.equal(t.chat.sentTexts.length, 2, 'в чат ушло только сообщение пользователя');
+    assert.match(t.engine.state.notices.at(-1).text, /отменено без отправки/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('свежий отказ карточки: ИИ получает отказ, как и раньше', async () => {
+  const t = await createRig({ mode: 'auto', policy: 'ask' });
+  try {
+    t.chat.userSends();
+    t.chat.blocks(block(5002, [['run', 'python script.py']]));
+    await settle();
+    t.engine.answer(t.engine.state.ask.uid, 'reject');
+    await settle();
+    assert.equal(t.entry(5002).status, 'failed');
+    assert.equal(t.engine.state.pending, 1);
+    t.chat.quiet();
+    await settle();
+    assert.equal(t.chat.sentTexts.length, 2);
+    assert.match(t.chat.sentTexts[1], /не разрешил|denied/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('отклонение блока после своего сообщения: тихая отмена без ошибки в чат', async () => {
+  const t = await createRig({ mode: 'manual' });
+  try {
+    t.chat.userSends();
+    t.chat.blocks(block(5003, [['fs.list', '.']]));
+    await settle();
+    assert.equal(t.entry(5003).status, 'waiting');
+    await t.engine.sendCustom('сначала правило: не трогать папку archive');
+    await settle();
+    t.engine.rejectEntry(t.entry(5003).uid);
+    await settle();
+    assert.equal(t.entry(5003).status, 'stopped');
+    assert.equal(t.engine.state.pending, 0);
+    t.chat.quiet();
+    await settle();
+    await t.clock.advance(25000);
+    assert.equal(t.chat.sentTexts.length, 2, 'в чат ушло только сообщение пользователя');
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('остановка — предохранитель: новая команда от ИИ не снимает её и ничего не отправляется', async () => {
+  const t = await createRig({ mode: 'auto' });
+  try {
+    t.chat.userSends();
+    t.engine.stop();
+    await settle();
+    assert.equal(t.engine.state.hold, true);
+    t.chat.blocks(block(5004, [['fs.list', '.']]));
+    await settle();
+    const entry = t.entry(5004);
+    assert.equal(t.engine.state.hold, true, 'новая команда от ИИ не снимает остановку');
+    assert.equal(entry.status, 'stopped', 'блок не выполняется: ждёт ручного решения');
+    await t.clock.advance(25000);
+    assert.equal(t.chat.sentTexts.length, 1, 'ничего не уходит само — остановка не снята');
+    // Ручной запуск блока снимает остановку: результат уходит в чат.
+    t.engine.runEntry(entry.uid);
+    await settle();
+    assert.equal(t.engine.state.hold, false, 'ручной запуск снимает остановку');
+    assert.equal(entry.status, 'done');
+    t.chat.quiet();
+    await settle();
+    await t.clock.advance(25000);
+    assert.equal(t.chat.sentTexts.length, 2, 'результат уходит после снятия остановки');
+    assert.match(t.chat.sentTexts[1], /@@PC-RESULT/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('кнопка «Остановить» появляется после первого блока ИИ', async () => {
+  const t = await createRig({ mode: 'auto' });
+  try {
+    assert.equal(t.engine.state.cycleStarted, false, 'до обмена командами кнопки нет');
+    t.chat.userSends();
+    t.chat.blocks(block(6001, [['fs.list', '.']]));
+    await settle();
+    assert.equal(t.engine.state.cycleStarted, true, 'первый блок ИИ открывает цикл');
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('зачистка при снятии предохранителя: блок, пропущенный сканером, не выполняется после «Продолжить»', async () => {
+  const t = await createRig({ mode: 'auto' });
+  try {
+    t.chat.userSends();
+    t.chat.blocks(block(7001, [['fs.list', '.']]));
+    await settle();
+    await t.engine.stop();
+    await settle();
+    assert.equal(t.engine.state.hold, true);
+    const missed = block(7002, [['fs.write', 'sweep.txt', 'пропущен']]);
+    // Блок уже стоит на странице, но сканер в спящей вкладке его не заметил: он
+    // входит в снимок видимых блоков (sweep), а не в поток «blocks».
+    t.chat.visibleBlocks = [missed];
+    await t.engine.resume();
+    assert.equal(t.engine.state.hold, false);
+    // Снова сообщаем тот же блок (сканер «догнал»): он должен быть пропущен молча.
+    const before = t.engine.state.entries.length;
+    t.chat.blocks(missed);
+    await settle();
+    await t.clock.advance(25000);
+    assert.equal(t.engine.state.entries.length, before, 'пропущенный блок не создаёт карточку');
+    assert.equal(existsSync(file(t, 'sweep.txt')), false, 'и не выполняется');
+    assert.equal(t.chat.sentTexts.length, 1, 'в чат ничего не ушло');
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('зачистка при снятии: блок, которого нет на странице, после «Продолжить» выполняется как новый', async () => {
+  const t = await createRig({ mode: 'auto' });
+  try {
+    t.chat.userSends();
+    t.chat.blocks(block(7101, [['fs.list', '.']]));
+    await settle();
+    await t.engine.stop();
+    await settle();
+    t.chat.visibleBlocks = []; // снимок пуст: свежих блоков на странице не видно
+    await t.engine.resume();
+    assert.equal(t.engine.state.hold, false);
+    t.chat.blocks(block(7102, [['fs.write', 'fresh.txt', 'новый']]));
+    await settle();
+    assert.equal(t.entry(7102).status, 'done', 'новый блок после снятия выполняется');
+    assert.equal(existsSync(file(t, 'fresh.txt')), true);
+  } finally {
+    t.cleanup();
+  }
+});
+
+
+test('адрес страницы: открытие из строки адреса панели, кривой адрес отклоняется', async () => {
+  const t = await createRig({ mode: 'auto' });
+  try {
+    const opened = await t.engine.openAddress('https://huggingface.co/spaces/demo-model');
+    assert.equal(opened, true, 'адрес принят');
+    assert.ok(t.host.state.navigated.some((item) => item[0] === 'open' && item[1] === 'https://huggingface.co/spaces/demo-model'), 'chat.open вызван с этим адресом');
+    t.engine.handleEvent('chatnav', ['https://huggingface.co/spaces/demo-model', '0', '0']);
+    assert.equal(t.engine.state.chat.url, 'https://huggingface.co/spaces/demo-model', 'строка адреса обновилась');
+    const bad = await t.engine.openAddress('javascript:alert(1)');
+    assert.equal(bad, false, 'не-адрес отклонён');
+    assert.ok(t.engine.state.notices.some((n) => /http/.test(n.text)), 'есть объяснение, каким должен быть адрес');
+    assert.equal(await t.engine.openAddress('   '), false, 'пустая строка тоже отклоняется');
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('доставка зависла — предохранитель прерывает её, статус в панели сбрасывается', async () => {
+  const t = await createRig({ mode: 'auto' });
+  try {
+    // Запрос вставки средствами браузера никогда не отвечает: без предохранителя
+    // доставка висела бы вечно, панель молчала («после клика тишина»).
+    t.host.state.onCdp = () => new Promise(() => {});
+    const sending = t.engine.sendPrompt('start');
+    await settle();
+    assert.equal(t.engine.state.delivering, true, 'доставка в процессе');
+    assert.ok(t.engine.state.deliverStep, 'текущий шаг доставки виден в панели');
+    await t.clock.advance(DELIVER_TIMEOUT_MS);
+    await sending;
+    assert.equal(t.engine.state.delivering, false, 'доставка завершена предохранителем');
+    assert.equal(t.engine.state.deliverStep, '', 'статус шага сброшен');
+    assert.match(t.engine.state.unsent.reason, /предохранителем/, 'карточка «Не отправлено» объясняет, что случилось');
+    assert.ok(t.engine.state.journal.some((line) => line.includes('не доставлено')), 'журнал пишет отказ');
   } finally {
     t.cleanup();
   }

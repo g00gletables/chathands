@@ -7,6 +7,19 @@ import { COMMANDS } from '../shared/commands.js';
 
 const clipMiddle = (text, head = 4000, tail = 2000) => (text.length <= head + tail ? text : `${text.slice(0, head)}\n… [пропущено знаков: ${text.length - head - tail}] …\n${text.slice(-tail)}`);
 
+// Справка «кружочка с "?"» о кнопке-якоре: открывается из карточки «Общение двух моделей».
+const ANCHOR_HELP = [
+  'Кнопка-якорь — это кнопка на странице чата, по которой ChatHands видит, что модель закончила отвечать и ждёт ввода. Это кнопка состояния покоя при ПУСТОМ поле: чаще всего кнопка голосового набора (микрофон), на некоторых сайтах — кнопка отправки. Пока модель отвечает, такой кнопки на месте нет или она не активна.',
+  '',
+  'Якорь влияет только на отправку: сначала ChatHands ждёт якорь и, только увидев его, вставляет текст и отправляет. Пока модель пишет, в её поле ничего не попадает — диалог не перебивается. После вставки якорь уже не проверяется: у кнопки этого состояния в поле с текстом другой вид или её нет совсем (микрофон сменяется кнопкой отправки).',
+  '',
+  'Приём ответов работает без якоря: система следит за страницей и замечает конец ответа по маркеру конца из инструкции и паузе тишины. Якорь — усиление точности отправки: он не даст вставить текст, пока модель ещё отвечает, на сайтах, где генерацию по странице не видно. Если селектор якоря перестал находить кнопку (сайт обновился, переставил разговор), отправка не застревает: проверка просто идёт по общим приметам.',
+  '',
+  'Как выбрать: откройте настройки (⚙), у нужного подключения нажмите «Изменить» — у поля «Кнопка-якорь» есть своя кнопка: нажмите её и кликните на странице чата кнопку, которая видна и активна, когда поле пусто и модель молчит (голосового набора или отправки). В карточке «Общение двух моделей» у каждого участника есть своя кнопка «Якорь».',
+  '',
+  'Якорь сохраняется в настройках подключения насовсем — повторный выбор перезаписывает его (при сбоях просто перевыберите: об этом напоминают и сообщения об ошибках). Действующий селектор виден в самом поле рядом с кнопкой выбора.',
+].join('\n');
+
 /** Аргументы шага для раздела «подробности». То, что исполняется и запускается, показывается целиком. */
 function argRows(step) {
   const spec = COMMANDS[step.name];
@@ -21,13 +34,18 @@ function argRows(step) {
 
 export function startApp({ engine, root }) {
   const state = engine.state;
-  const ui = { settings: false, openEntries: new Set(), editing: null, promptIndex: 0, copied: '', dialogueTopic: '', chatFontSize: 14 };
   const signatures = new Map();
   let scheduled = false;
+  let lastAskUid = ''; // последняя карточка подтверждения, к которой мы прокручивали страницу
 
   const button = (label, act, onClick, extra = {}) => h('button', { type: 'button', text: label, dataset: { act }, onclick: onClick, class: extra.class ?? 'secondary', ...extra });
-  const field = (label, control, hint) => h('label', { class: 'field' }, h('span', { class: 'field-label', text: label }), control, hint ? h('span', { class: 'hint', text: hint }) : null);
+  // Подсказка поля не занимает места на экране: она прячется в кружочек «?» рядом с названием.
+  const field = (label, control, hint) => h('label', { class: 'field' }, h('span', { class: 'field-label' }, h('span', { text: label }), hint ? helpDot(label, hint) : null), control);
   const select = (options, current, onChange, extra = {}) => h('select', { onchange: (event) => onChange(event.target.value), ...extra }, options.map(([value, label]) => h('option', { value, text: label, selected: value === current })));
+  // Кружочек «?» со справкой: маленькая круглая кнопка, открывающая модальное окно.
+  const helpDot = (title, text) => button('?', 'help', () => askInfo(title, text), { class: 'help-dot', title: 'Справка' });
+  const ui = { settings: false, openEntries: new Set(), editing: null, promptIndex: 0, promptDraft: { index: -1, title: '', text: '' }, copied: '', dialogueTopic: '', pickerSeen: 0, urlEdit: false };
+  let urlBox = null; // строка адреса, пока она открыта: «Перейти» берёт текст из неё
 
   // Раздел перерисовывается, только если изменилось то, что он показывает.
   function section(el, signature, build) {
@@ -51,7 +69,51 @@ export function startApp({ engine, root }) {
   const toastStack = h('div', { class: 'toast-stack' });
   document.body.append(toastStack);
   const scheduledToasts = new Set();
+
+  // Своя модалка вместо системного confirm(): системное окно могло уезжать за правый край панели.
+  function askConfirm(text, onYes) {
+    const onKey = (event) => { if (event.key === 'Escape') close(); };
+    const close = () => { backdrop.remove(); document.removeEventListener('keydown', onKey); };
+    const backdrop = h('div', { class: 'modal-backdrop', onclick: (event) => { if (event.target === backdrop) close(); } },
+      h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true' },
+        h('div', { class: 'modal-text', text }),
+        h('div', { class: 'row wrap center' },
+          button('Да', 'confirm-yes', () => { close(); onYes(); }, { class: 'primary' }),
+          button('Отмена', 'confirm-no', close, { class: '' }))));
+    document.addEventListener('keydown', onKey);
+    document.body.append(backdrop);
+  }
+  // Справка: то же модальное окно, но с одним «Понятно».
+  function askInfo(title, text) {
+    const onKey = (event) => { if (event.key === 'Escape') close(); };
+    const close = () => { backdrop.remove(); document.removeEventListener('keydown', onKey); };
+    const backdrop = h('div', { class: 'modal-backdrop', onclick: (event) => { if (event.target === backdrop) close(); } },
+      h('div', { class: 'modal help-modal', role: 'dialog', 'aria-modal': 'true' },
+        h('div', { class: 'modal-title', text: title }),
+        h('div', { class: 'modal-text help-text', text }),
+        h('div', { class: 'row center' }, button('Понятно', 'help-close', close, { class: 'primary' }))));
+    document.addEventListener('keydown', onKey);
+    document.body.append(backdrop);
+  }
   replace(root, Object.values(els));
+
+  // Настройки стоят в самом низу страницы: если пользователь прокрутил страницу так,
+  // что открытый блок настроек ушёл целиком под нижний край экрана, — они его больше
+  // не интересуют. Закрываем при прокрутке вверх: вниз настройки открывают прокруткой
+  // к ним, и такое движение закрывать нельзя.
+  let lastScrollY = 0;
+  window.addEventListener('scroll', () => {
+    const y = document.scrollingElement ? document.scrollingElement.scrollTop : window.scrollY;
+    const wentUp = y < lastScrollY;
+    lastScrollY = y;
+    if (!ui.settings || !wentUp) return;
+    if (els.settings.getBoundingClientRect().top > window.innerHeight) {
+      ui.settings = false;
+      ui.editing = null;
+      paintSettings(true);
+      render();
+    }
+  }, { passive: true });
 
   function copyText(text, mark) {
     const area = h('textarea', { class: 'copy-buffer', value: text });
@@ -70,14 +132,27 @@ export function startApp({ engine, root }) {
 
   // ───────────── разделы ─────────────
 
+  // Строка адреса: кнопка слева от адреса раскрывает поле с адресом текущей страницы —
+  // можно скопировать или заменить другим адресом и перейти (Enter или «Перейти»).
+  // Так пробуют модели на HuggingFace, не добавляя их в список, и открывают «сессии».
+  function goAddress(value) {
+    engine.openAddress(value).then((ok) => {
+      if (ok) ui.urlEdit = false;
+      render();
+    });
+  }
+
   function paintTop() {
     const chat = state.chat;
-    section(els.top, [state.profiles.map((p) => [p.id, p.name]), state.settings.profileId, chat, state.ready, ui.settings, state.conversation.active], () => [
+    section(els.top, [state.profiles.map((p) => [p.id, p.name]), state.settings.profileId, chat, state.ready, ui.settings, state.conversation.active, state.picking, ui.urlEdit, state.delivering, state.deliverStep], () => [
       h('div', { class: 'row' },
         select([['', '— выберите —'], ...state.profiles.map((p) => [p.id, p.name])], state.settings.profileId, (id) => engine.updateSettings({ profileId: id }), { class: 'grow', title: 'Подключение', disabled: state.conversation.active, dataset: { act: 'profile' } }),
+        // Скрытие элементов страницы — из шапки, как раньше кнопка якоря: клик по мешающему
+        // элементу запоминает его селектор в подключении. Место отнимается у списка
+        // подключений, который и так растёт на всю свободную ширину.
+        button('Скрыть', 'hide-element', () => engine.pickAnchor({ remember: true, field: 'hideSelectors' }), { title: 'Скрыть элемент на странице чата: нажмите и кликните то, что мешает (баннер, панель), — он запомнится и будет скрыт для этого подключения. Полный список — в настройках подключения, поле «Скрывать элементы». Esc на странице — отмена.', class: state.picking === 'hideSelectors' ? 'pressed top-fixed' : 'top-fixed', disabled: state.conversation.active }),
         button('◀', 'back', () => engine.navigate('back'), { title: 'Назад', disabled: state.conversation.active || !chat.canBack }),
         button('▶', 'forward', () => engine.navigate('forward'), { title: 'Вперёд', disabled: state.conversation.active || !chat.canForward }),
-        button('⟳', 'reload', () => engine.navigate('reload'), { title: 'Обновить страницу чата', disabled: state.conversation.active }),
         button('⚙', 'settings', () => {
           ui.settings = !ui.settings;
           ui.editing = null;
@@ -85,7 +160,18 @@ export function startApp({ engine, root }) {
           render();
         }, { title: 'Настройки', class: ui.settings ? 'pressed' : '' })),
 
-      h('div', { class: 'url', title: chat.url, text: chat.title || chat.url || 'страница чата не открыта' }),
+      ui.urlEdit
+        ? h('div', { class: 'row' },
+            button('Адрес', 'url-edit', () => { ui.urlEdit = false; render(); }, { class: 'pressed top-fixed', title: 'Скрыть строку адреса', disabled: state.conversation.active }),
+            urlBox = h('input', { type: 'text', class: 'grow url-input', value: chat.url, placeholder: 'https://…', name: 'chat-url', 'aria-label': 'Адрес страницы чата', title: 'Адрес текущей страницы: можно скопировать или заменить другим и перейти. Копия «сессии» рукочата — просто адрес этой страницы.', onkeydown: (event) => { if (event.key === 'Enter') { event.preventDefault(); goAddress(urlBox.value); } else if (event.key === 'Escape') { ui.urlEdit = false; render(); } } }),
+            button('Перейти', 'url-go', () => goAddress(urlBox.value), { class: 'primary top-fixed', title: 'Открыть этот адрес в вкладке чата (Enter в поле — то же самое)' }))
+        : h('div', { class: 'row' },
+            button('Адрес', 'url-edit', () => { ui.urlEdit = true; render(); }, { class: 'top-fixed', title: 'Показать адрес страницы: скопируйте его или замените другим и перейдите. Так можно быстро попробовать модель на HuggingFace, не добавляя её в список подключений, или обменяться адресом «сессии». Esc — скрыть.', disabled: state.conversation.active }),
+            h('div', { class: 'url grow', title: chat.url, text: chat.title || chat.url || 'страница чата не открыта' })),
+      // Живой статус доставки: на каком шаге стоит отправка прямо сейчас (ждёт конца
+      // генерации, якоря, поля ввода, перепечатывает текст). Без неё «почему ничего
+      // не уходит» приходилось разгадывать по молчащей панели.
+      state.delivering ? h('div', { class: 'hint deliver-live', text: state.deliverStep || 'отправка…' }) : null,
       chat.error ? h('div', { class: 'notice error' }, `Страница чата не загрузилась: ${chat.error}. `, button('Открыть заново', 'reopen', () => engine.reloadChat())) : null,
       !chat.error && state.ready && !chat.agent ? h('div', { class: 'hint', text: 'Страница чата загружается…' }) : null,
     ]);
@@ -101,23 +187,42 @@ export function startApp({ engine, root }) {
     ]);
   }
 
+  // Кнопка постановки якоря у каждого участника в карточке диалога (в настройках якорь
+  // выбирается кнопкой рядом с полем «Кнопка-якорь»). Селектор виден в самом поле;
+  // состояние — по цвету кнопки и галочке «✓». Тултипов нет — пояснения в справке.
+  // Якорь всегда сохраняется в настройках подключения (повторный выбор перезаписывает);
+  // выбор на сессию перекрывает запомненный.
+  function anchorButton(profile, { disabled = false, small = false, header = false, act } = {}) {
+    if (!profile) return null;
+    const session = state.sessionAnchors[profile.id] ?? '';
+    const selector = session || profile.anchorSel;
+    return button(selector ? '✓ Якорь' : 'Якорь', act ?? `pick-${profile.id}`, () => { engine.updateSettings({ profileId: profile.id }).then(() => engine.pickAnchor({ remember: true })); }, { class: `${selector ? 'success' : 'anchor-unset'}${header ? ' top-fixed' : ''}`, disabled, style: small ? 'font-size:11px;padding:3px 8px' : '' });
+  }
+
   function paintMode() {
     const mode = state.hello.networkRoot ? 'semi' : state.settings.mode;
     const policy = state.hello.runPolicy;
     const fullTrust = state.hello.fullTrust;
     section(els.mode, [mode, policy, fullTrust, state.hello.elevated, state.hello.networkRoot], () => [
-      h('div', { class: 'card-title', text: 'Режим подтверждения команд' }),
+      h('div', { class: 'card-title' },
+        h('span', { text: 'Режим подтверждения команд' }),
+        helpDot('Режим подтверждения команд', state.hello.networkRoot
+          ? 'Сетевая папка: действует режим «Полуавто» — чтение без подтверждения, каждое изменение и удаление только после отдельного подтверждения.'
+          : PRESETS[mode].hint)),
       h('div', { class: 'row modes' }, Object.entries(PRESETS).map(([id, preset]) => button(preset.title, `mode-${id}`, () => { if (!state.hello.networkRoot) engine.updateSettings({ mode: id }); }, { class: id === mode ? 'pressed' : '', disabled: state.hello.networkRoot && id === 'auto', 'aria-pressed': String(id === mode) }))),
-      h('div', { class: 'hint', text: state.hello.networkRoot ? 'Сетевая папка: действует режим «Полуавто» — чтение без подтверждения, каждое изменение и удаление только после отдельного подтверждения.' : PRESETS[mode].hint }),
       h('div', { class: 'row run-policy' },
         h('span', { text: 'Запуск программ:' }),
         // Если в окне Windows ответили «Нет», правило не меняется — список возвращается к прежнему значению.
         select(Object.entries(RUN_POLICY).map(([id, item]) => [id, item.title]), policy, (value) => engine.setRunPolicy(value).then(() => {
           signatures.delete(els.mode);
           render();
-        }), { dataset: { act: 'run-policy' } })),
-      h('div', { class: 'hint', text: state.hello.elevated ? 'ChatHands запущен с правами администратора: команды run выполняются только с включённым «Полным доверием» (галочка в настройках) — и тогда идут с правами администратора. Панель спрашивает за каждый запуск.' : RUN_POLICY[policy]?.hint ?? '' }),
-      fullTrust ? h('div', { class: 'hint', text: state.hello.elevated ? '«Полное доверие» включено (галочка в настройках): окно Windows перед запуском команды показываться не будет, панель спрашивает за каждый запуск — вы видите, что именно ИИ выполняет. Команды идут с правами администратора и рабочей папкой не ограничены.' : '«Полное доверие» включено (галочка в настройках): в режиме «Авто в папке» команды run выполняются без подтверждения — ни в панели, ни окном Windows. Программа работает с вашими правами и рабочей папкой не ограничена.' }) : null,
+        }), { dataset: { act: 'run-policy' } }),
+        helpDot('Запуск программ', (state.hello.elevated ? 'ChatHands запущен с правами администратора: команды run выполняются только с включённым «Полным доверием» (галочка в настройках) — и тогда идут с правами администратора. Панель спрашивает за каждый запуск. ' : '') + (RUN_POLICY[policy]?.hint ?? ''))),
+      fullTrust ? h('div', { class: 'row', style: 'gap:4px;align-items:center' },
+        h('span', { class: 'hint', text: state.hello.elevated ? '«Полное доверие» включено: команды run идут с правами администратора.' : '«Полное доверие» включено: команды run без подтверждений в «Авто».' }),
+        helpDot('Полное доверие', state.hello.elevated
+          ? '«Полное доверие» включено (галочка в настройках): окно Windows перед запуском команды показываться не будет, панель спрашивает за каждый запуск — вы видите, что именно ИИ выполняет. Команды идут с правами администратора и рабочей папкой не ограничены.'
+          : '«Полное доверие» включено (галочка в настройках): в режиме «Авто» команды run выполняются без подтверждения — ни в панели, ни окном Windows. Программа работает с вашими правами и рабочей папкой не ограничена.')) : null,
     ]);
   }
 
@@ -146,51 +251,60 @@ export function startApp({ engine, root }) {
     const savedScroll = feed ? feed.scrollTop : 0;
     const savedHeight = feed ? feed.style.height : '';
     const wasAtBottom = feed ? feed.scrollTop + feed.clientHeight >= feed.scrollHeight - 20 : false;
-    els.dialogue.style.setProperty('--chat-font-size', ui.chatFontSize + 'px');
-    section(els.dialogue, [state.settings.interactionMode, state.settings.dialogueIsCouncil, state.settings.dialogueProfileA, state.settings.dialogueProfileB, state.settings.dialoguePauseSeconds, state.settings.dialogueMaxTurns, state.settings.councilRepliesA, state.settings.councilRepliesB, state.settings.councilFullContext, conversation.active, conversation.kind, conversation.turn, conversation.transcript.length, conversation.result, conversation.error, state.profiles.map((p) => [p.id, p.name, p.sendSel])], () => [
-      h('div', { class: 'card-title', text: 'Общение двух моделей' }),
-      h('div', { class: 'row wrap' },
-        field(councilMode ? 'Участник 1 — формирует итог' : 'Модель 1 — начинает', select(state.profiles.map((p) => [p.id, p.name]), state.settings.dialogueProfileA, (value) => { engine.updateSettings({ dialogueProfileA: value }).then(() => { signatures.delete(els.dialogue); render(); }); }, { disabled: conversation.active, class: 'grow', dataset: { act: 'dialogue-model-a' } })),
-        field(councilMode ? 'Участник 2 — независимая оценка' : 'Модель 2 — отвечает', select(state.profiles.map((p) => [p.id, p.name]), state.settings.dialogueProfileB, (value) => { engine.updateSettings({ dialogueProfileB: value }).then(() => { signatures.delete(els.dialogue); render(); }); }, { disabled: conversation.active, class: 'grow', dataset: { act: 'dialogue-model-b' } }))),
+    els.dialogue.style.setProperty('--chat-font-size', state.settings.chatFontSize + 'px');
+    section(els.dialogue, [state.settings.interactionMode, state.settings.dialogueIsCouncil, state.settings.dialogueProfileA, state.settings.dialogueProfileB, state.settings.dialoguePauseSeconds, state.settings.dialogueMaxTurns, state.settings.councilReplies, state.settings.councilRoles, state.settings.chatFontSize, conversation.active, conversation.kind, conversation.turn, conversation.transcript.length, conversation.result, conversation.error, state.sessionAnchors, state.profiles.map((p) => [p.id, p.name, p.anchorSel])], () => [
+      h('div', { class: 'card-title' },
+        h('span', { text: 'Общение двух моделей' }),
+        helpDot('Общение двух моделей: как это работает', councilMode
+          ? `Совет: каждая модель отвечает указанное число раз (чётное), затем первая формулирует итоговую склонность.${state.settings.councilRoles ? ' Включены противоположные роли: модели спорят «за» и «против», на середине спора роли меняются — каждая проверяет и чужую точку зрения.' : ''} Каждый ход передаётся полный контекст: тема, роли и все предыдущие реплики. Кнопка «Сброс» начинает обсуждение с нуля: страницы моделей открываются заново, и старый разговор сайта не подтягивается в новый запрос; без сброса модели продолжают прежние беседы.`
+          : 'Для каждого подключения укажите CSS-селектор ответа в настройках профиля. Первый ход: полный промпт с темой и ролями. Последующие ходы: только последняя реплика с подписью автора — модели воспринимают это как обычный чат. Первая модель начинает, затем ответы чередуются.')),
       (() => {
         const pa = state.profiles.find((p) => p.id === state.settings.dialogueProfileA);
         const pb = state.profiles.find((p) => p.id === state.settings.dialogueProfileB);
-        const anchorBtn = (profile) => {
-          if (!profile) return null;
-          const has = Boolean(profile.sendSel);
-          return button(has ? '✓ Якорь' : 'Якорь', `pick-${profile.id}`, () => { engine.updateSettings({ profileId: profile.id }).then(() => engine.pickAnchor()); }, { class: has ? 'success' : 'warning', disabled: conversation.active, title: has ? profile.sendSel : 'Нажмите и кликните кнопку отправки на странице чата — она станет якорем для определения завершения ответа', style: 'font-size:11px;padding:3px 8px' });
-        };
-        return h('div', { class: 'row wrap' },
-          h('div', { style: 'flex:1 1 0;min-width:120px', class: 'row', style: 'gap:4px;align-items:center' }, h('span', { class: 'hint', text: pa?.name ?? '' }), anchorBtn(pa)),
-          h('div', { style: 'flex:1 1 0;min-width:120px', class: 'row', style: 'gap:4px;align-items:center' }, h('span', { class: 'hint', text: pb?.name ?? '' }), anchorBtn(pb)));
+        // Модель и её якорь — один цельный блок: селект фиксированной ширины, кнопка
+        // жёстко справа. При узкой панели блоки переносятся только целиком, поэтому
+        // кнопки не разъезжаются, а ширина списков не зависит от имени модели.
+        const modelUnit = (label, key, act, profile) => h('div', { class: 'dialogue-model' },
+          h('span', { class: 'field-label', text: label }),
+          h('div', { class: 'row' },
+            select(state.profiles.map((p) => [p.id, p.name]), state.settings[key], (value) => { engine.updateSettings({ [key]: value }).then(() => { signatures.delete(els.dialogue); render(); }); }, { disabled: conversation.active, class: 'dialogue-model-select', dataset: { act } }),
+            anchorButton(profile, { disabled: conversation.active, small: true })));
+        return h('div', { class: 'row wrap dialogue-models' },
+          modelUnit(councilMode ? 'Участник 1 — формирует итог' : 'Модель 1 — начинает', 'dialogueProfileA', 'dialogue-model-a', pa),
+          modelUnit(councilMode ? 'Участник 2 — независимая оценка' : 'Модель 2 — отвечает', 'dialogueProfileB', 'dialogue-model-b', pb),
+          helpDot('Кнопка-якорь: что это и зачем', ANCHOR_HELP));
       })(),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: councilMode, disabled: conversation.active, onchange: (event) => engine.updateSettings({ dialogueIsCouncil: event.target.checked }) }), h('span', { text: 'Совет (оценка двумя моделями с итоговой склонностью)' })),
-      councilMode ? h('div', { class: 'row wrap' },
-        h('label', { class: 'field pause-field' }, h('span', { class: 'field-label', text: 'Ответов участника 1 до общего итога' }),
-          h('input', { type: 'number', min: '1', max: '10', step: '1', value: String(state.settings.councilRepliesA), disabled: conversation.active, dataset: { act: 'council-replies-a' }, onchange: (event) => engine.updateSettings({ councilRepliesA: Number(event.target.value) }) })),
-        h('label', { class: 'field pause-field' }, h('span', { class: 'field-label', text: 'Ответов участника 2 до общего итога' }),
-          h('input', { type: 'number', min: '1', max: '10', step: '1', value: String(state.settings.councilRepliesB), disabled: conversation.active, dataset: { act: 'council-replies-b' }, onchange: (event) => engine.updateSettings({ councilRepliesB: Number(event.target.value) }) }))) : h('label', { class: 'field pause-field' }, h('span', { class: 'field-label', text: 'Лимит ответов' }),
+      councilMode ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: state.settings.councilRoles, disabled: conversation.active, onchange: (event) => engine.updateSettings({ councilRoles: event.target.checked }) }), h('span', { text: 'Противоположные роли со сменой (защита ↔ оппонент)', title: 'Спор вместо свободных оценок: первая модель защищает позицию «за», вторая возражает; на середине спора роли меняются — каждая модель проверяет и чужую точку зрения. Реплики делятся поровну между ролями, в конце — итог председателя.' })) : null,
+      councilMode ? h('div', { class: 'field pause-field' },
+        h('span', { class: 'field-label', text: 'Ответов каждой модели', title: 'Всегда чётное: реплики делятся поровну между моделями, а при ролях — между «за» и «против». Минимум 2 — один круг ролей у каждой модели, затем итог.' }),
+        h('div', { class: 'row' },
+          button('−', 'council-replies-dec', () => engine.updateSettings({ councilReplies: state.settings.councilReplies - 2 }), { title: 'Меньше ответов (минимум 2)', disabled: conversation.active || state.settings.councilReplies <= 2 }),
+          h('span', { class: 'stepper-value', text: String(state.settings.councilReplies) }),
+          button('+', 'council-replies-inc', () => engine.updateSettings({ councilReplies: state.settings.councilReplies + 2 }), { title: 'Больше ответов (максимум 20)', disabled: conversation.active || state.settings.councilReplies >= 20 }))) : h('label', { class: 'field pause-field' }, h('span', { class: 'field-label', text: 'Лимит ответов' }),
           h('input', { type: 'number', min: '1', max: '200', step: '1', value: String(state.settings.dialogueMaxTurns), disabled: conversation.active, dataset: { act: 'dialogue-max-turns' }, onchange: (event) => engine.updateSettings({ dialogueMaxTurns: Number(event.target.value) }) })),
-      councilMode ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: state.settings.councilFullContext, disabled: conversation.active, onchange: (event) => engine.updateSettings({ councilFullContext: event.target.checked }) }), h('span', { text: 'Передавать полный контекст (тема + все реплики) каждый ход', title: 'Когда выключено: после первого обмена отправляется только последняя реплика с подписью автора — экономит контекст. Финальный ход председателя всегда использует полный контекст.' })) : null,
       h('label', { class: 'field' }, h('span', { class: 'field-label', text: councilMode ? 'Тема конкретного запроса Совету' : 'Тема для общего диалога' }),
-        h('textarea', { rows: 3, value: ui.dialogueTopic, disabled: conversation.active, placeholder: councilMode ? 'Введите вопрос или тему, по которой Совет определит свою склонность…' : 'Введите тему, с которой начнёт Модель 1…', dataset: { act: 'dialogue-topic' }, oninput: (event) => { ui.dialogueTopic = event.target.value; } })),
-      h('div', { class: 'row wrap', style: 'align-items:center;gap:6px' },
-        h('div', { class: 'row', style: 'gap:4px' },
-          h('span', { class: 'hint', text: 'Пауза, с' }),
-          h('input', { type: 'number', min: '1', max: '300', step: '1', value: String(state.settings.dialoguePauseSeconds), disabled: conversation.active, dataset: { act: 'dialogue-pause' }, onchange: (event) => engine.updateSettings({ dialoguePauseSeconds: Number(event.target.value) }), style: 'width:60px' })),
+        h('textarea', { rows: 3, value: ui.dialogueTopic, disabled: conversation.active, placeholder: councilMode ? 'Введите вопрос или тему, по которой Совет определит свою склонность…' : `Введите тему, с которой начнёт ${state.profiles.find((p) => p.id === state.settings.dialogueProfileA)?.name ?? 'модель'}…`, dataset: { act: 'dialogue-topic' }, oninput: (event) => { ui.dialogueTopic = event.target.value; } })),
+      h('div', { class: 'row wrap', style: 'align-items:center;gap:4px' },
+        h('div', { class: 'row pause-line', style: 'gap:8px;flex:0 0 auto' },
+          h('span', { class: 'hint', style: 'white-space:nowrap', text: 'Пауза, с' }),
+          h('input', { class: 'pause-input', type: 'number', min: '1', max: '300', step: '1', value: String(state.settings.dialoguePauseSeconds), disabled: conversation.active, dataset: { act: 'dialogue-pause' }, onchange: (event) => engine.updateSettings({ dialoguePauseSeconds: Number(event.target.value) }), style: 'width:60px' })),
         conversation.active
-          ? button('■ Стоп', 'dialogue-stop', () => engine.stopDialogue(), { class: 'danger' })
+          ? button('■ Остановить', 'dialogue-stop', () => engine.stopDialogue(), { class: 'danger' })
           : button(councilMode ? 'Запросить Совет' : 'Начать диалог', 'dialogue-start', () => {
               const topic = ui.dialogueTopic;
               if (topic.trim()) ui.dialogueTopic = '';
               engine.startDialogue(topic);
             }, { class: 'primary' }),
+        councilMode && !conversation.active ? button('Сброс', 'council-reset', () => {
+          askConfirm('Сбросить Совет? Страницы моделей откроются заново, прежние беседы и вкладки будут забыты — следующий запрос пойдёт без прошлого контекста.', () => engine.resetConversation());
+        }, { class: 'ghost', title: 'Начальные страницы моделей: старый разговор сайта не подтянется в новый запрос. Без сброса модели продолжают свои прежние беседы — прошлое обсуждение можно продолжить.' }) : null,
         conversation.transcript.length ? button('Просмотр', 'conversation-view', () => engine.openView(), { class: 'ghost' }) : null,
-        conversation.transcript.length ? button('Очистить', 'conversation-clear', () => { if (confirm('Очистить историю диалога?')) engine.clearConversation(); }, { class: 'ghost' }) : null,
+        conversation.transcript.length ? button('Очистить', 'conversation-clear', () => { askConfirm('Очистить историю диалога?', () => engine.clearConversation()); }, { class: 'ghost' }) : null,
         conversation.transcript.length ? h('div', { class: 'chat-font-controls' },
-          button('−', 'font-dec', () => { ui.chatFontSize = Math.max(10, ui.chatFontSize - 1); els.dialogue.style.setProperty('--chat-font-size', ui.chatFontSize + 'px'); const lbl = els.dialogue.querySelector('.chat-font-label'); if (lbl) lbl.textContent = String(ui.chatFontSize); }, { class: 'ghost', title: 'Меньше' }),
-          h('span', { class: 'chat-font-label', text: `${ui.chatFontSize}` }),
-          button('+', 'font-inc', () => { ui.chatFontSize = Math.min(24, ui.chatFontSize + 1); els.dialogue.style.setProperty('--chat-font-size', ui.chatFontSize + 'px'); const lbl = els.dialogue.querySelector('.chat-font-label'); if (lbl) lbl.textContent = String(ui.chatFontSize); }, { class: 'ghost', title: 'Больше' })) : null),
+          button('−', 'font-dec', () => engine.updateSettings({ chatFontSize: Math.max(10, state.settings.chatFontSize - 1) }), { class: 'ghost', title: 'Меньше' }),
+          h('span', { class: 'chat-font-label', text: `${state.settings.chatFontSize}` }),
+          button('+', 'font-inc', () => engine.updateSettings({ chatFontSize: Math.min(24, state.settings.chatFontSize + 1) }), { class: 'ghost', title: 'Больше' })) : null),
       conversation.active ? h('div', { class: 'hint', text: councilMode ? `Совет рассматривает запрос — этап ${conversation.turn + 1} из ${conversation.councilDiscussionTurns + 1}.` : `Идёт обмен репликами — следующая: Модель ${conversation.turn % 2 === 0 ? '1' : '2'}.${conversation.turn < conversation.maxTurns ? ` (лимит: ${conversation.maxTurns})` : ''}` }) : null,
       conversation.error ? h('div', { class: 'step-error', text: conversation.error }) : null,
       conversation.result ? h('div', { class: 'chat-msg final' }, h('div', { class: 'chat-author' }, h('b', { text: 'Итог Совета' })), h('div', { class: 'chat-text', text: conversation.result })) : null,
@@ -202,11 +316,6 @@ export function startApp({ engine, root }) {
           h('div', { class: 'chat-text', text: item.text }));
       }))
         : h('div', { class: 'empty', text: councilMode ? 'Совет сформирует здесь свою позицию и итоговую склонность.' : 'Реплики моделей появятся здесь.' }),
-      h('div', { class: 'hint', text: councilMode
-        ? state.settings.councilFullContext
-          ? 'Совет выполняет указанное число ответов каждого участника, затем модель 1 формулирует итоговую склонность. Каждый ход передаётся полный контекст: тема, роли и все предыдущие реплики.'
-          : 'Совет выполняет указанное число ответов каждого участника, затем модель 1 формулирует итоговую склонность. После первого обмена отправляется только последняя реплика с подписью автора — экономит контекст. Финальный ход председателя всегда использует полный контекст.'
-        : 'Для каждого подключения укажите CSS-селектор ответа в настройках профиля. Первый ход: полный промпт с темой и ролями. Последующие ходы: только последняя реплика с подписью автора — модели воспринимают это как обычный чат. Модель 1 начинает, затем ответы чередуются.' }),
     ]);
     // Восстанавливаем прокрутку и растянутую высоту: если был внизу — остаёмся внизу,
     // иначе — на том же месте; высота — та, которую задал пользователь перетаскиванием.
@@ -225,6 +334,9 @@ export function startApp({ engine, root }) {
     return h('div', { class: 'ask', dataset: { risk: ask.action.risk } },
       h('div', { class: 'ask-head', text: `Блок ${entry?.id || 'без номера'} просит разрешения` }),
       h('div', { class: 'ask-title', text: info.title }),
+      h('div', { class: 'ask-desc' },
+        h('code', { text: ask.action.cmd }),
+        COMMANDS[ask.action.cmd] && COMMANDS[ask.action.cmd].ru.length <= 60 ? ` — ` + COMMANDS[ask.action.cmd].ru : ''),
       h('pre', { class: 'ask-subject', text: info.subject }),
       info.notes.map((note) => h('div', { class: 'ask-note', text: note })),
       h('div', { class: 'row wrap' },
@@ -248,16 +360,32 @@ export function startApp({ engine, root }) {
       h('div', { class: `toast ${item.kind}` },
         h('span', { class: 'toast-text', text: item.text }),
         h('button', { class: 'toast-close', text: '×', onclick: () => { scheduledToasts.delete(item.uid); engine.dismissNotice(item.uid); } }))));
-    section(els.alerts, [state.fatal, state.ask, state.unsent, state.partial, state.pending, busy, ui.copied], () => [
+    section(els.alerts, [state.fatal, state.ask, state.unsent, state.unsent?.fieldHasText, state.partial, state.pending, busy, ui.copied, state.hold], () => [
       state.fatal ? h('div', { class: 'notice error', text: state.fatal }) : null,
-      busy ? h('div', { class: 'row' }, button('■ Стоп', 'stop', () => engine.stop(), { class: 'danger grow', title: 'Прервать выполнение. В чат ничего не отправится.' })) : null,
+      state.settings.interactionMode !== 'tasks' && busy
+        ? // В режиме задач «Остановить» стоит в строке с карточками; здесь кнопка остаётся
+          // запасной — на случай, если автоматика затянулась, пока открыт режим диалога.
+          h('div', { class: 'row' }, button('■ Остановить', 'stop', () => engine.stop(), { class: 'danger', title: 'Прервать выполнение. В чат ничего не отправится.' })) : null,
+      state.hold ? h('div', { class: 'notice warn hold' },
+        h('div', { text: 'Автоматика остановлена «Стоп» — предохранитель: новые команды от ИИ не выполняются, в чат ничего не отправляется. Снимается кнопкой «Продолжить» у карточек, своим сообщением ИИ или ручным запуском блока.' }),
+        // В режиме диалога карточек не видно — «Продолжить» остаётся здесь. В режиме
+        // задач кнопка стоит в строке с «Очистить карточки», над самими карточками.
+        state.settings.interactionMode !== 'tasks'
+          ? h('div', { class: 'row' }, button('Продолжить', 'resume', () => engine.resume(), { class: 'primary' }))
+          : null) : null,
       state.ask ? askCard() : null,
       state.unsent ? h('div', { class: 'notice warn unsent' },
         h('div', { text: `Не отправлено в чат: ${state.unsent.reason}.` }),
         h('pre', { class: 'preview', text: clipMiddle(state.unsent.text, 300, 100) }),
+        // Текст в поле чата — «торможение»: при занятом поле кнопки меняют имена,
+        // чтобы было видно, что произойдёт с набранным текстом.
         h('div', { class: 'row wrap' },
-          button('Отправить ещё раз', 'unsent-send', () => engine.resendUnsent(), { class: 'primary' }),
-          button('Дописать в поле', 'unsent-append', () => engine.appendUnsent()),
+          state.unsent.fieldHasText
+            ? button('Отправить только команду', 'unsent-send', () => engine.resendUnsent(), { class: 'primary', title: 'Очистит поле чата (набранный текст будет удалён), вставит команду и отправит её' })
+            : button('Отправить ещё раз', 'unsent-send', () => engine.resendUnsent(), { class: 'primary', title: 'Отправить этот текст в чат' }),
+          state.unsent.fieldHasText
+            ? button('Отправить вместе с текстом', 'unsent-append', () => engine.appendUnsent(), { title: 'Допишет команду после вашего текста и отправит сообщение целиком; если отправить не удастся, текст останется в поле — отправьте его сами' })
+            : button('Дописать в поле', 'unsent-append', () => engine.appendUnsent(), { title: 'Вставит этот текст в поле чата — отправьте его сами' }),
           button(ui.copied === 'unsent' ? 'Скопировано' : 'Скопировать', 'unsent-copy', () => copyText(state.unsent.text, 'unsent')),
           button('Убрать', 'unsent-drop', () => engine.dropUnsent(), { class: 'danger-soft' }))) : null,
       state.partial ? h('div', { class: 'notice warn partial' },
@@ -294,6 +422,7 @@ export function startApp({ engine, root }) {
       h('ol', { class: 'steps' }, entry.steps.map((step) => h('li', { class: `step s-${step.state}` },
         h('span', { class: 'mark', text: STEP_MARK[step.state] ?? '·' }),
         h('span', { class: 'summary', text: step.summary }),
+        COMMANDS[step.name]?.ru ? h('div', { class: 'step-help', text: COMMANDS[step.name].ru }) : null,
         step.record && step.record.ok === false ? h('div', { class: 'step-error', text: `${step.record.error}: ${step.record.msg}` }) : null,
         open ? argRows(step) : null,
         open && step.record && typeof step.record.out === 'string' && step.record.out ? h('pre', { class: 'out', text: clipMiddle(step.record.out, 1500, 500) }) : null))),
@@ -306,8 +435,16 @@ export function startApp({ engine, root }) {
   function paintBlocks() {
     els.blocks.hidden = state.settings.interactionMode !== 'tasks';
     const shown = state.entries.slice(-40).reverse();
-    section(els.blocks, [Boolean(state.hello.root), shown.length, shown.map((entry) => [entry.uid, entry.status, entry.reason, entry.error, entry.steps.map((step) => [step.state, step.record?.error]), ui.openEntries.has(entry.uid)])], () => [
-      shown.length ? h('div', { class: 'row' }, button('Очистить карточки', 'clear-cards-top', () => { if (confirm('Удалить все карточки команд из панели? Выполнение уже запущенных команд не отменяется.')) engine.clearEntries(); }, { class: 'ghost' })) : null,
+    // Кнопки предохранителя стоят над карточками, в одну строку с «Очистить карточки»:
+    // «Продолжить» появляется вместе с остановленными карточками, «■ Остановить» —
+    // как только обмен командами начался. Обычные кнопки, каждая своего размера.
+    const stoppedCount = state.entries.filter((entry) => entry.status === 'stopped').length;
+    const stopVisible = !state.hold && (state.cycleStarted || state.running || state.entries.some((entry) => entry.status === 'queued'));
+    section(els.blocks, [Boolean(state.hello.root), shown.length, stoppedCount, state.hold, stopVisible, shown.map((entry) => [entry.uid, entry.status, entry.reason, entry.error, entry.steps.map((step) => [step.state, step.record?.error]), ui.openEntries.has(entry.uid)])], () => [
+      shown.length || state.hold || stopVisible ? h('div', { class: 'row center clear-cards' },
+        state.hold ? button(`Продолжить${stoppedCount ? ` (${stoppedCount})` : ''}`, 'resume', () => engine.resume(), { class: 'primary', title: 'Снять предохранитель: автоматика снова работает. Всё, что уже стоит на странице, помечается увиденным — пропущенный в спящей вкладке блок не выполнится сам. Остановленные карточки ждут ручного запуска.' }) : null,
+        stopVisible ? button('■ Остановить', 'stop', () => engine.stop(), { class: 'danger', title: 'Предохранитель: прервать выполнение и ничего не отправлять. Пока не нажать «Продолжить», новые команды от ИИ не выполняются и ничего не отправляется — блоки ждут на карточках. Подготовленный ответ не пропадёт.' }) : null,
+        shown.length ? button('Очистить карточки', 'clear-cards-top', () => askConfirm('Удалить все карточки команд из панели? Выполнение уже запущенных команд не отменяется.', () => engine.clearEntries()), { class: '' }) : null) : null,
       shown.length ? shown.map(entryCard) : h('div', { class: 'empty', text: state.hello.root
         ? 'Блоков команд пока нет. Нажмите «Объяснить ИИ, как работать» и дайте ему задачу.'
         : 'Выберите рабочую папку, затем нажмите «Объяснить ИИ, как работать».' }),
@@ -320,22 +457,28 @@ export function startApp({ engine, root }) {
     ]);
   }
 
+  // Перерисовка открытых настроек с сохранением прокрутки страницы и самого раздела.
+  function repaintSettings() {
+    const pageScroll = document.scrollingElement?.scrollTop ?? window.scrollY;
+    const settingsScroll = els.settings.scrollTop;
+    paintSettings(true);
+    requestAnimationFrame(() => {
+      if (document.scrollingElement) document.scrollingElement.scrollTop = pageScroll;
+      els.settings.scrollTop = settingsScroll;
+      window.scrollTo(0, pageScroll);
+    });
+  }
+
   // Настройки перерисовываются только по явному поводу: иначе при каждом изменении состояния
   // пропадал бы текст, который пользователь печатает в полях.
   function paintSettings(force = false) {
     els.settings.hidden = !ui.settings;
+    // Результат пикера (выбор элемента на странице чата) — повод перерисовать настройки
+    // и без явного force: селектор дописывается в черновик, не затирая набранный текст.
+    if (ui.settings && state.pickerResult && state.pickerResult.seq !== ui.pickerSeen) force = true;
     if (!ui.settings || !force) return;
     const s = state.settings;
-    const repaint = () => {
-      const pageScroll = document.scrollingElement?.scrollTop ?? window.scrollY;
-      const settingsScroll = els.settings.scrollTop;
-      paintSettings(true);
-      requestAnimationFrame(() => {
-        if (document.scrollingElement) document.scrollingElement.scrollTop = pageScroll;
-        els.settings.scrollTop = settingsScroll;
-        window.scrollTo(0, pageScroll);
-      });
-    };
+    const repaint = repaintSettings;
     const number = (value, onChange, extra = {}) => h('input', { type: 'number', value: String(value), onchange: (event) => onChange(Number(event.target.value)).then(repaint), ...extra });
     const profileRow = (profile) => h('div', { class: 'row profile-row' },
       h('span', { class: 'grow', title: profile.url, text: profile.name }),
@@ -351,108 +494,132 @@ export function startApp({ engine, root }) {
 
     const editor = () => {
       const draft = ui.editing;
+      // Результат пикера (кнопка рядом с полем) кладётся в черновик один раз — по номеру выбора.
+      if (state.pickerResult && state.pickerResult.seq !== ui.pickerSeen) {
+        const picked = state.pickerResult;
+        ui.pickerSeen = picked.seq;
+        if (picked.field === 'hideSelectors') draft.hideSelectors = draft.hideSelectors ? `${draft.hideSelectors}, ${picked.selector}` : picked.selector;
+        else if (picked.field === 'anchorSel') draft.anchorSel = picked.selector;
+      }
+      const editorPick = (pickField) => button(pickField === 'anchorSel' && draft.anchorSel ? '✓ Якорь' : 'выбрать', `editor-pick-${pickField}`, () => engine.pickAnchor({ mode: 'editor', field: pickField, url: draft.url }), { class: pickField === 'anchorSel' && draft.anchorSel ? 'success' : 'secondary' });
       const input = (key, extra = {}) => h('input', { type: 'text', value: String(draft[key] ?? ''), name: key, oninput: (event) => {
         draft[key] = event.target.value;
       }, ...extra });
       const pick = (key, options) => select(options, draft[key], (value) => {
         draft[key] = value;
       }, { name: key });
+      const saveRow = h('div', { class: 'row' },
+        button('Сохранить', 'profile-save', () => {
+          const { isNew, ...profile } = draft;
+          const list = isNew ? [...state.profiles, profile] : state.profiles.map((item) => (item.id === profile.id ? profile : item));
+          const before = state.profiles.length;
+          engine.saveProfiles(list).then(() => {
+            const saved = isNew ? state.profiles.length > before : state.profiles.some((item) => item.id === profile.id && item.url === profile.url.trim());
+            if (saved) ui.editing = null;
+            else draft.problem = 'Адрес должен начинаться с http:// или https:// и не содержать пробелов.';
+            repaint();
+            render();
+          });
+        }, { class: 'primary' }),
+        button('Отмена', 'profile-cancel', () => {
+          ui.editing = null;
+          repaint();
+        }));
+      // Новое подключение — короткая форма: достаточно названия и адреса, тонкие настройки
+      // делаются потом кнопкой «Изменить». У существующего подключения форма полная, без
+      // свёрнутого пункта «Дополнительно»: все поля видны сразу, якорь — рядом со скрытием.
+      if (draft.isNew) {
+        return h('div', { class: 'editor' },
+          field('Название', input('name')),
+          field('Адрес сайта чата', input('url', { placeholder: 'https://…' })),
+          h('div', { class: 'hint', text: 'Этого достаточно: поле ввода и кнопка отправки найдутся сами. Остальное — после сохранения: кнопка «Изменить» у подключения откроет полную форму с якорем и скрытием элементов.' }),
+          saveRow,
+          draft.problem ? h('div', { class: 'step-error', text: draft.problem }) : null);
+      }
       return h('div', { class: 'editor' },
         field('Название', input('name')),
         field('Адрес сайта чата', input('url', { placeholder: 'https://…' })),
-        h('details', {}, h('summary', { text: 'Дополнительно' }),
-          field('Селектор поля ввода', input('inputSel'), 'Пусто — поле ищется автоматически.'),
-          field('Селектор кнопки отправки', input('sendSel'), 'Пусто — кнопка ищется автоматически.'),
-          field('CSS-селектор ответов ИИ', input('outputSel'), 'Для режимов «Общение» и «Совет»: укажите элементы с текстом ответа.'),
-          field('Скрывать элементы (CSS-селекторы)', input('hideSelectors'), 'Можно указать несколько селекторов через запятую, в одну строку. Применяется только к этому подключению.'),
-          h('details', { class: 'selector-hints' }, h('summary', { text: 'Подсказки по CSS-селекторам' }),
-            h('pre', { class: 'selector-help', text: [
-              'По атрибуту (если нет хорошего класса или id):',
-              '  [aria-label="Отправить"]      — точное совпадение',
-              '  [aria-label*="Отправ"]        — содержит фрагмент (звёздочка)',
-              '  [placeholder*="Спросите"]     — поле ввода с подсказкой',
-              '  [data-testid*="send"]         — по тестовому идентификатору',
-              '  button[type="submit"]         — кнопка с type="submit"',
-              '',
-              'По положению среди соседей:',
-              '  .messages > div:nth-child(3)  — третий div внутри .messages',
-              '  form > button:first-child     — первая кнопка внутри form',
-              '  form > button:last-child      — последняя кнопка внутри form',
-              '',
-              'Родитель известного селектора (через :has):',
-              '  div:has(> textarea)           — div, у которого прямой ребёнок textarea',
-              '  form:has([contenteditable])   — form, содержащая contenteditable',
-              '',
-              'Потомок известного селектора:',
-              '  .chat-container textarea      — любой textarea внутри .chat-container',
-              '  .messages > div:last-child    — последний div внутри .messages',
-              '',
-              'Несколько вариантов через запятую (или):',
-              '  textarea, [contenteditable="true"], [role="textbox"]',
-              '',
-              'CSS не умеет искать по видимому тексту элемента — только по атрибутам.',
-              'Если хороших атрибутов нет, попробуйте :nth-child или :has.',
-            ].join('\n') })),
-          field('Как вставлять текст', pick('insert', [['cdp', 'как набор с клавиатуры (средствами браузера)'], ['dom', 'прямой записью в поле']])),
-          field('Как нажимать «Отправить»', pick('send', [['enter', 'клавишей Enter'], ['click', 'кнопкой отправки']]), 'ChatHands сам отправляет вставленный текст. Если основной способ не сработает, попробует второй.'),
-          field('Пауза тишины, мс', input('quietMs'), 'Сколько страница должна не меняться, чтобы считать ответ ИИ законченным (300–20000).'),
-          field('Предел длины результата, знаков', input('maxChars'), '1000–200000.'),
-          field('Строка User-Agent', input('userAgent'), 'Пусто — обычная.')),
-        h('div', { class: 'row' },
-          button('Сохранить', 'profile-save', () => {
-            const { isNew, ...profile } = draft;
-            const list = isNew ? [...state.profiles, profile] : state.profiles.map((item) => (item.id === profile.id ? profile : item));
-            const before = state.profiles.length;
-            engine.saveProfiles(list).then(() => {
-              const saved = isNew ? state.profiles.length > before : state.profiles.some((item) => item.id === profile.id && item.url === profile.url.trim());
-              if (saved) ui.editing = null;
-              else draft.problem = 'Адрес должен начинаться с http:// или https:// и не содержать пробелов.';
-              repaint();
-              render();
-            });
-          }, { class: 'primary' }),
-          button('Отмена', 'profile-cancel', () => {
-            ui.editing = null;
-            repaint();
-          })),
+        // Скрытие элементов («наш uBlock») и якорь стоят рядом — оба выбираются кликом
+        // по странице чата, у обоих кнопка выбора прикреплена к полю.
+        field('Скрывать элементы (CSS-селекторы)', h('div', { class: 'field-inline' }, input('hideSelectors'), editorPick('hideSelectors')), 'Несколько селекторов через запятую, в одну строку; применяется только к этому подключению. Кнопка «выбрать» дописывает селектор элемента, кликнутого на странице чата: динамические части класса отсекаются, остаётся стабильная. Тот же выбор есть в шапке панели — кнопка «Скрыть».'),
+        // Якорь — усиление точности отправки: приём ответа работает и без него (маркер
+        // конца). Селектор можно вписать и руками.
+        field('Кнопка-якорь (усиление точности отправки)', h('div', { class: 'field-inline' }, input('anchorSel'), editorPick('anchorSel')), 'Текст вставляется и отправляется, только когда кнопка-якорь видна при пустом поле — модель ответила и ждёт ввода; если же селектор якоря не находит кнопку (сайт обновился), отправка идёт по общим приметам, без застревания. Приём ответов работает и без якоря. Нажмите «выбрать» и кликните на странице чата кнопку, видимую и активную при пустом поле, когда модель молчит; генерируемые части класса отсекаются автоматически.'),
+        field('Селектор поля ввода', input('inputSel'), 'Пусто — поле ищется автоматически.'),
+        field('CSS-селектор ответов ИИ', input('outputSel'), 'Для режимов «Общение» и «Совет»: укажите элементы с текстом ответа.'),
+        field('Как вставлять текст', pick('insert', [['cdp', 'как набор с клавиатуры (средствами браузера)'], ['dom', 'прямой записью в поле']])),
+        field('Как нажимать «Отправить»', pick('send', [['enter', 'клавишей Enter (запасная — кнопка)'], ['click', 'кнопкой отправки (запасной — Enter)'], ['button', 'только кнопкой, без запасного Enter']]), 'ChatHands сам отправляет вставленный текст. «Enter» и «кнопкой отправки» — основной способ; не сработал — пробуется запасной. «Только кнопкой» — для сайтов, где Enter вставляет перенос строки или не отправляет.'),
+        field('Кнопка отправки (CSS-селектор)', h('div', { class: 'field-inline' }, input('sendSel'), editorPick('sendSel')), 'Уточнение для автопоиска: нажмите «выбрать» и кликните на странице чата кнопку отправки — она появляется, когда в поле есть текст (на некоторых сайтах она похожа на кнопку-якорь, но сменяет голосовой набор только после ввода). Пусто — кнопка ищется рядом с полем ввода автоматически.'),
+        field('Пауза тишины, мс', input('quietMs'), 'Сколько страница должна не меняться, чтобы считать ответ ИИ законченным (300–20000).'),
+        h('details', { class: 'selector-hints' }, h('summary', { text: 'Подсказки по CSS-селекторам' }),
+          h('pre', { class: 'selector-help', text: [
+            'По атрибуту (если нет хорошего класса или id):',
+            '  [aria-label="Отправить"]      — точное совпадение',
+            '  [aria-label*="Отправ"]        — содержит фрагмент (звёздочка)',
+            '  [placeholder*="Спросите"]     — поле ввода с подсказкой',
+            '  [data-testid*="send"]         — по тестовому идентификатору',
+            '  button[type="submit"]         — кнопка с type="submit"',
+            '',
+            'По положению среди соседей:',
+            '  .messages > div:nth-child(3)  — третий div внутри .messages',
+            '  form > button:first-child     — первая кнопка внутри form',
+            '  form > button:last-child      — последняя кнопка внутри form',
+            '',
+            'Родитель известного селектора (через :has):',
+            '  div:has(> textarea)           — div, у которого прямой ребёнок textarea',
+            '  form:has([contenteditable])   — form, содержащая contenteditable',
+            '',
+            'Потомок известного селектора:',
+            '  .chat-container textarea      — любой textarea внутри .chat-container',
+            '  .messages > div:last-child    — последний div внутри .messages',
+            '',
+            'Несколько вариантов через запятую (или):',
+            '  textarea, [contenteditable="true"], [role="textbox"]',
+            '',
+            'CSS не умеет искать по видимому тексту элемента — только по атрибутам.',
+            'Если хороших атрибутов нет, попробуйте :nth-child или :has.',
+          ].join('\n') })),
+        saveRow,
         draft.problem ? h('div', { class: 'step-error', text: draft.problem }) : null);
     };
 
-    let promptTitle = '';
-    let promptText = '';
     replace(els.settings,
       h('div', { class: 'card-title', text: 'Настройки' }),
       h('div', { class: 'card-title', text: 'Внешний вид' }),
       field(`Масштаб интерфейса: ${s.uiScale}%`, h('input', { type: 'range', min: '80', max: '130', step: '5', value: String(s.uiScale), name: 'uiScale', dataset: { act: 'ui-scale' }, onchange: (event) => engine.updateSettings({ uiScale: Number(event.target.value) }).then(repaint) }), 'Изменяет общий размер элементов панели (80–130%).'),
       field(`Размер шрифта: ${s.fontSize} px`, h('input', { type: 'range', min: '12', max: '20', step: '1', value: String(s.fontSize), name: 'fontSize', dataset: { act: 'font-size' }, onchange: (event) => engine.updateSettings({ fontSize: Number(event.target.value) }).then(repaint) }), 'Базовый размер текста (12–20 px).'),
-      h('div', { class: 'card-title', text: 'Экспериментальные функции' }),
+      h('div', { class: 'card-title' },
+        h('span', { text: 'Экспериментальные функции' }),
+        helpDot('Экспериментальные функции', 'Функции пока тестируются. Включите галочку и выберите сценарий кнопкой ниже — «Общение моделей». Снятие галочки возвращает обычный режим задач и останавливает идущий диалог.')),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.experimentalModes, name: 'experimentalModes', dataset: { act: 'experimental-modes' }, onchange: (event) => {
         if (!event.target.checked) engine.stopDialogue();
         engine.updateSettings({ experimentalModes: event.target.checked, interactionMode: event.target.checked ? s.interactionMode : 'tasks' }).then(repaint);
       } }), h('span', { text: 'Показывать экспериментальные сценарии' })),
       s.experimentalModes ? h('div', { class: 'experimental-scenarios' },
-        h('div', { class: 'hint', text: 'Функции пока тестируются. Выберите сценарий:' }),
         h('div', { class: 'row wrap' },
           button('Общение моделей', 'scenario-dialogue-setting', () => engine.updateSettings({ interactionMode: 'dialogue' }).then(repaint), { class: s.interactionMode === 'dialogue' ? 'pressed' : '' }))) : null,
       h('div', { class: 'card-title', text: 'Запуск программ' }),
       // Переключатель «Полного доверия» живёт в настройках, чтобы не выбиваться из общего
       // интерфейса; карточка режима при изменении перерисуется сама (fullTrust в её сигнатуре).
-      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: state.hello.fullTrust, name: 'fullTrust', dataset: { act: 'full-trust' }, onchange: (event) => engine.setFullTrust(event.target.checked).then(() => {
-        repaint();
-        render();
-      }) }), h('span', { text: 'Полное доверие' })),
-      h('div', { class: 'hint', text: state.hello.elevated
-        ? 'Окно Windows перед запуском команды показываться не будет; панель при этом спрашивает за каждый запуск — вы видите, что именно ИИ выполняет. Команды идут с правами администратора и рабочей папкой не ограничены. Включение подтверждается окном Windows.'
-        : 'Команды run выполняются совсем без подтверждений — ни в панели, ни окном Windows. Это действует в режиме «Авто в папке» при правиле запуска «С подтверждением»; в «Ручном» и «Полуавто» панель по-прежнему спрашивает. Включение подтверждается окном Windows.' }),
-      h('div', { class: 'card-title', text: 'Данные встроенного браузера' }),
+      // Подробности о том, что именно меняет «Полное доверие», спрятаны в кружочке «?».
+      h('div', { class: 'row', style: 'gap:6px;align-items:center' },
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: state.hello.fullTrust, name: 'fullTrust', dataset: { act: 'full-trust' }, onchange: (event) => engine.setFullTrust(event.target.checked).then(() => {
+          repaint();
+          render();
+        }) }), h('span', { text: 'Полное доверие' })),
+        helpDot('Полное доверие', state.hello.elevated
+          ? 'Окно Windows перед запуском команды показываться не будет; панель при этом спрашивает за каждый запуск — вы видите, что именно ИИ выполняет. Команды идут с правами администратора и рабочей папкой не ограничены. Включение подтверждается окном Windows.'
+          : 'Команды run выполняются совсем без подтверждений — ни в панели, ни окном Windows. Это действует в режиме «Авто» при правиле запуска «С подтверждением»; в «Ручном» и «Полуавто» панель по-прежнему спрашивает. Включение подтверждается окном Windows.')),
+      h('div', { class: 'card-title' },
+        h('span', { text: 'Данные встроенного браузера' }),
+        helpDot('Данные встроенного браузера', 'Кэш и данные сайтов очищаются сразу для всех подключений. Может потребоваться повторный вход в аккаунты; настройки ChatHands и рабочая папка сохраняются. Кнопка ниже стирает cookies, кэш, историю и другие данные всех сайтов — это нельзя отменить.')),
       button('Очистить кэш и данные сайтов', 'clear-browser-data', () => {
         if (state.running || state.pending > 0 || state.ask) {
           engine.clearBrowserData();
           return;
         }
-        if (confirm('Очистить cookies, кэш, историю и другие данные всех сайтов? Из аккаунтов потребуется войти заново. Это нельзя отменить.')) engine.clearBrowserData();
+        askConfirm('Очистить cookies, кэш, историю и другие данные всех сайтов? Из аккаунтов потребуется войти заново. Это нельзя отменить.', () => engine.clearBrowserData());
       }, { class: 'danger-soft' }),
-      h('div', { class: 'hint', text: 'Очистка затрагивает все подключения. Может потребоваться повторный вход; настройки ChatHands и рабочая папка сохранятся.' }),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.autoClearOnProfileChange, name: 'autoClearOnProfileChange', onchange: (event) => engine.updateSettings({ autoClearOnProfileChange: event.target.checked }) }), h('span', { text: 'Очищать карточки при смене подключения к ИИ' })),
       field('Новые окна, которые открывает сайт', select(Object.entries(POPUPS), s.popups, (value) => engine.updateSettings({ popups: value }), { name: 'popups' })),
       field('Блоков подряд без вашего участия', number(s.maxAutoTurns, (value) => engine.updateSettings({ maxAutoTurns: value }), { min: '1', max: '200', name: 'maxAutoTurns' }), 'После этого числа следующий блок будет ждать нажатия «Выполнить».'),
@@ -465,24 +632,45 @@ export function startApp({ engine, root }) {
         sortedProfiles(s.profileSort).map(profileRow),
         h('div', { class: 'row wrap' },
           button('Добавить', 'profile-add', () => {
-            ui.editing = { id: '', name: '', url: 'https://', inputSel: '', sendSel: '', outputSel: '', hideSelectors: '', insert: 'cdp', send: 'enter', quietMs: 1500, maxChars: 12000, userAgent: '', added: Date.now(), isNew: true };
+            ui.editing = { id: '', name: '', url: 'https://', inputSel: '', sendSel: '', anchorSel: '', outputSel: '', hideSelectors: '', insert: 'cdp', send: 'enter', quietMs: 1500, added: Date.now(), isNew: true };
             repaint();
           }, { class: 'primary' }),
           button('Вернуть стандартный список', 'profile-reset', () => engine.resetProfiles().then(repaint), { class: 'warning' })),
       ],
       h('div', { class: 'card-title', text: 'Заготовки сообщений' }),
+      // Правка существующей заготовки: та же форма, что у добавления, но с предзаполненными
+      // полями; черновик живёт в ui, поэтому перерисовка набранный текст не теряет.
       state.prompts.map((prompt, index) => h('div', { class: 'row profile-row' },
         h('span', { class: 'grow', title: prompt.text, text: prompt.title }),
+        button('Изменить', 'prompt-edit', () => {
+          ui.promptDraft = { index, title: prompt.title, text: prompt.text };
+          repaint();
+        }, { class: 'ghost' }),
         button('Удалить', 'prompt-delete', () => engine.savePrompts(state.prompts.filter((_, i) => i !== index)).then(repaint), { class: 'danger-soft' }))),
-      field('Название', h('input', { type: 'text', name: 'promptTitle', oninput: (event) => {
-        promptTitle = event.target.value;
+      ui.promptDraft.index >= 0 ? h('div', { class: 'hint', text: `Правка заготовки «${ui.promptDraft.title || 'без названия'}».` }) : null,
+      field('Название', h('input', { type: 'text', name: 'promptTitle', value: ui.promptDraft.title, oninput: (event) => {
+        ui.promptDraft.title = event.target.value;
       } })),
-      field('Текст', h('textarea', { rows: 3, name: 'promptText', oninput: (event) => {
-        promptText = event.target.value;
+      field('Текст', h('textarea', { rows: 3, name: 'promptText', value: ui.promptDraft.text, oninput: (event) => {
+        ui.promptDraft.text = event.target.value;
       } })),
-      button('Добавить заготовку', 'prompt-add', () => {
-        if (promptText.trim()) engine.savePrompts([...state.prompts, { title: promptTitle, text: promptText }]).then(repaint);
-      }, { class: 'primary' }),
+      h('div', { class: 'row' },
+        button(ui.promptDraft.index >= 0 ? 'Сохранить заготовку' : 'Добавить заготовку', 'prompt-save', () => {
+          const text = ui.promptDraft.text.trim();
+          if (!text) return;
+          const item = { title: ui.promptDraft.title.trim(), text };
+          const list = [...state.prompts];
+          if (ui.promptDraft.index >= 0 && ui.promptDraft.index < list.length) list[ui.promptDraft.index] = item;
+          else list.push(item);
+          engine.savePrompts(list).then(() => {
+            ui.promptDraft = { index: -1, title: '', text: '' };
+            repaint();
+          });
+        }, { class: 'primary' }),
+        ui.promptDraft.index >= 0 ? button('Отмена', 'prompt-cancel', () => {
+          ui.promptDraft = { index: -1, title: '', text: '' };
+          repaint();
+        }, { class: 'ghost' }) : null),
       h('div', { class: 'card-title', text: 'Прочее' }),
       h('div', { class: 'hint', text: `ChatHands ${state.hello.version} · AutoHotkey ${state.hello.ahk} · данные: ${state.hello.dataDir}` }));
   }
@@ -504,6 +692,17 @@ export function startApp({ engine, root }) {
     // Восстанавливаем прокрутку страницы.
     if (document.scrollingElement) document.scrollingElement.scrollTop = pageScroll;
     else window.scrollTo(0, pageScroll);
+    // Новая карточка подтверждения: показываем её, а не прежнее место страницы.
+    // Вставка карточки сдвигает содержимое, из-за чего восстановленная прокрутка
+    // уезжает наверх мимо вопроса — прокручиваем к карточке, когда она не видна целиком.
+    if ((state.ask?.uid ?? '') !== lastAskUid) {
+      lastAskUid = state.ask?.uid ?? '';
+      const askEl = root.querySelector('.ask');
+      if (askEl) {
+        const rect = askEl.getBoundingClientRect();
+        if (rect.top < 0 || rect.bottom > window.innerHeight) askEl.scrollIntoView({ block: 'center' });
+      }
+    }
   }
 
   function render() {

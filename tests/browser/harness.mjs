@@ -47,6 +47,8 @@ export async function waitFor(check, { timeoutMs = 8000, label = '' } = {}) {
   }
 }
 
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 /** Текст ответа «ИИ» с блоком команд внутри блока кода. */
 export const fenced = (object, before = 'Сейчас сделаю.', after = 'Жду результат.') => `${before}\n\`\`\`json\n@@PC ${JSON.stringify(object)}\n\`\`\`\n${after}`;
 
@@ -85,6 +87,11 @@ async function preparePage(browser, { scripts, onSend, serve, blocked, problems 
   });
   await page.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
   for (const source of scripts) await page.send('Page.addScriptToEvaluateOnNewDocument', { source });
+  // Новые сборки Chromium не выдают кадры фоновой вкладке: requestAnimationFrame панели
+  // не срабатывает, и интерфейс не отрисовывается. Обе страницы объявляются активными
+  // и сфокусированными — как настоящие видимые окна ChatHands.
+  await page.send('Page.setWebLifecycleState', { state: 'active' }).catch(() => {});
+  await page.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
   // Доставка сообщений странице — строго по порядку.
   let chain = Promise.resolve();
   page.deliver = (text) => {
@@ -145,7 +152,7 @@ export async function openApp(options = {}) {
   let chat = null;
 
   const toPanel = (frame) => panel.deliver(frame);
-  host.state.onEvent = (kind, values) => toPanel(encodeFrame(['!', kind, ...values]));
+  host.state.onEvent = (kind, values) => { trace('событие хоста:', kind, values.map((v) => String(v).slice(0, 60)).join(' | ')); toPanel(encodeFrame(['!', kind, ...values])); };
   host.state.onChatPost = (text) => {
     chat.deliver(text);
   };
@@ -175,6 +182,11 @@ export async function openApp(options = {}) {
     },
   });
   await chat.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  // Панель создана первой, страница чата — второй: в headless активной становится
+  // последняя вкладка, и кадры уходят ей. Панель отрисовывается через
+  // requestAnimationFrame — без кадров интерфейс не обновляется. Возвращаем активность
+  // панели: страница чата работает и фоновой (таймеры не тормозят флагами запуска).
+  await browser.send('Target.activateTarget', { targetId: panel.targetId }).catch(() => {});
   chat.on('Page.frameNavigated', ({ frame }) => {
     if (!frame.parentId) host.state.onEvent('chatnav', [frame.url, '0', '0']);
   });
@@ -182,6 +194,7 @@ export async function openApp(options = {}) {
   chat.on('Page.loadEventFired', () => {
     // Как настоящий хост: страница чата считает себя активной и после каждого перехода.
     chat.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
+    chat.send('Page.setWebLifecycleState', { state: 'active' }).catch(() => {});
     host.state.onEvent('chatload', ['1', '']);
   });
   // Операция chat.open у настоящего хоста переводит страницу чата на адрес подключения.
@@ -203,8 +216,30 @@ export async function openApp(options = {}) {
   await panel.send('Page.navigate', { url: PANEL_URL });
   trace('панель открыта');
   await waitFor(() => panel.evaluate('Boolean(document.querySelector(".workspace .path"))'), { label: 'панель загрузилась' });
+  // Панель при запуске не восстанавливает выбор ИИ: подключение выбирает пользователь.
+  // Выбираем посеянное подключение (при первом запуске — ChatGPT) и дожидаемся страницы чата.
+  const seededProfile = options.settings?.profileId ?? (options.seed === false ? 'chatgpt' : 'test');
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    // Как настоящий пользователь: выбираем только пункт, который уже есть в списке.
+    // Пока настройки читаются, в списке встроенные подключения — ранний dispatch с
+    // чужим значением сбрасывает выбор в пустоту и затирает сохранённые настройки.
+    await panel.evaluate(`(() => { const s = document.querySelector("[data-act=profile]"); if (!s) return "no"; const seeded = ${JSON.stringify(seededProfile)}; if (![...s.options].some((o) => o.value === seeded)) return "wait"; s.value = seeded; s.dispatchEvent(new Event("change", { bubbles: true })); return s.value; })()`);
+    const value = await panel.evaluate('document.querySelector("[data-act=profile]")?.value ?? ""');
+    // Готовность — не только выбранное значение: выбор должен дойти до хоста (chat.open).
+    // Если событие change прилетело посреди init() (profileId ещё не сброшен), панель
+    // сочла его «без изменения» и страницу не открыла — выбираем заново.
+    if (value === seededProfile && host.state.chatUrl) break;
+    await pause(400);
+  }
+  trace('подключение выбрано:', seededProfile);
   await waitFor(() => chat.evaluate('typeof window.aiSay === "function"').catch(() => false), { label: 'страница чата загрузилась' });
-  await waitFor(() => panel.evaluate('!document.querySelector(".top .hint")'), { label: 'сценарий страницы чата вышел на связь' });
+  // Адрес страницы чата отображается в панели после события chatnav и перерисовки:
+  // ожидание «подсказки» ненадёжно — в первой отрисовке её ещё нет, и оно проходило
+  // бы впустую, а тесты начинались бы раньше, чем панель показала адрес.
+  await waitFor(async () => {
+    const url = await panel.evaluate('document.querySelector(".top .url")?.textContent ?? ""').catch(() => '');
+    return url !== '' && !url.includes('страница чата не открыта');
+  }, { label: 'адрес страницы чата показан в панели' });
 
   const app = {
     host,
@@ -227,7 +262,10 @@ export async function openApp(options = {}) {
       try {
         await waitFor(async () => (await app.entries()).some((e) => e.id === String(id) && e.status === status), { timeoutMs });
       } catch {
-        throw new Error(`не дождались: блок ${id} → ${status}; сейчас в панели: ${JSON.stringify(await app.entries())}; отправлено: ${JSON.stringify(await app.sent()).slice(0, 300)}`);
+        const mode = await panel.evaluate('(["manual","semi","auto"].map((m) => document.querySelector(`[data-act=mode-${m}]`)?.getAttribute("aria-pressed") === "true" ? m : null).filter(Boolean).join(",") || "?")').catch(() => '?');
+        const hold = await panel.evaluate('Boolean(document.querySelector(".notice.hold"))').catch(() => false);
+        const savedSettings = await app.call('store.get', 'settings').then((v) => { try { return JSON.parse(v[0]); } catch { return {}; } }).catch(() => ({}));
+        throw new Error(`не дождались: блок ${id} → ${status}; сейчас в панели: ${JSON.stringify(await app.entries())}; режим: ${mode}; остановка: ${hold}; сохранено: ${JSON.stringify({ mode: savedSettings.mode, profileId: savedSettings.profileId })}; отправлено: ${JSON.stringify(await app.sent()).slice(0, 300)}`);
       }
     },
     /** Сообщения, отправленные в учебный чат. */

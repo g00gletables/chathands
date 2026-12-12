@@ -60,8 +60,6 @@ class HandsApp {
         this.panelWidth := 35
         this.appliedPanelWidth := 440
         this.popups := 'window'
-        this.defaultUserAgent := ''
-        this.userAgentChanged := false
         this.focusEmulation := true
         this.lastFocus := 'chat'
         this.cdpPending := Map()
@@ -187,7 +185,6 @@ class HandsApp {
         settings.AreHostObjectsAllowed := false
         settings.IsWebMessageEnabled := true
         settings.AreDevToolsEnabled := true
-        try this.defaultUserAgent := settings.UserAgent
         view.add_WebMessageReceived((sender, args) => this.OnChatMessage(args))
         view.add_NavigationStarting((sender, args) => this.OnChatNavigating(args))
         view.add_NavigationCompleted((sender, args) => this.OnChatLoaded(args))
@@ -472,8 +469,8 @@ class HandsApp {
                 HandsApp.Need(fields, 2, 2, op)
                 return this.ChatCdp(fields[1], fields[2], reqId)
             case 'chat.open':
-                HandsApp.Need(fields, 1, 2, op)
-                return this.ChatOpen(fields[1], fields.Length >= 2 ? fields[2] : '')
+                HandsApp.Need(fields, 1, 1, op)
+                return this.ChatOpen(fields[1])
             case 'chat.nav':
                 HandsApp.Need(fields, 1, 1, op)
                 switch fields[1], true {
@@ -546,20 +543,9 @@ class HandsApp {
             throw HandsError('bad_args', 'неверное число аргументов для ' op)
     }
 
-    ChatOpen(url, userAgent) {
+    ChatOpen(url) {
         if !HandsApp.IsPageUrl(url)
             throw HandsError('bad_url', 'нужен адрес страницы, начинающийся с http:// или https://')
-        userAgent := Trim(userAgent)
-        if StrLen(userAgent) > 400 || RegExMatch(userAgent, '[\x00-\x1F\x7F]')
-            throw HandsError('bad_args', 'неверная строка User-Agent')
-        ; Своя строка User-Agent действует со следующего перехода; пустая возвращает обычную.
-        if userAgent != '' {
-            this.chat.Settings.UserAgent := userAgent
-            this.userAgentChanged := true
-        } else if this.userAgentChanged && this.defaultUserAgent != '' {
-            this.chat.Settings.UserAgent := this.defaultUserAgent
-            this.userAgentChanged := false
-        }
         try
             this.chat.Navigate(url)
         catch Any
@@ -626,11 +612,19 @@ class HandsApp {
         panel := Min(Round(width * this.panelWidth / 100), room)
         panel := Max(panel, Min(Round(HandsApp.MinPanelWidth * scale), width))
         split := width - panel
-        HandsApp.Place(this.chatCtl, 0, 0, split, height)
-        HandsApp.Place(this.panelCtl, split, 0, width, height)
-        this.appliedPanelWidth := Round(panel * 100 / width)
-        this.splitter.Move(split - 3, 0, 6, height)
-        DllCall('user32\SetWindowPos', 'ptr', this.splitter.Hwnd, 'ptr', -1, 'int', 0, 'int', 0, 'int', 0, 'int', 0, 'uint', 0x13)
+        try {
+            HandsApp.Place(this.chatCtl, 0, 0, split, height)
+            HandsApp.Place(this.panelCtl, split, 0, width, height)
+            this.appliedPanelWidth := Round(panel * 100 / width)
+        } catch Any
+            return
+        if this.splitter && this.splitter.Hwnd {
+            try {
+                this.splitter.Move(split - 3, 0, 6, height)
+                DllCall('user32\SetWindowPos', 'ptr', this.splitter.Hwnd, 'ptr', -1, 'int', 0, 'int', 0, 'int', 0, 'int', 0, 'uint', 0x13)
+            } catch Any
+                return
+        }
     }
 
     OnSplitCursor(hwnd, targetHwnd) {
