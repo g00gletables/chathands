@@ -47,12 +47,13 @@ test('настройки: неизвестное и испорченное за�
   assert.equal(normalizeProfile({ url: 'https://example.com', send: 'none' }).send, 'enter', 'старое отключение автоотправки преобразуется в Enter');
 });
 
-test('настройки: прокси — адрес валидируется, испорченный выключает прокси', () => {
+test('настройки: прокси — адрес валидируется, галочка с адресом не связана', () => {
   const ok = normalizeSettings({ proxyEnabled: true, proxyUrl: ' http://127.0.0.1:8080 ', proxyUser: 'user', proxyPass: 'пароль' });
   assert.deepEqual([ok.proxyEnabled, ok.proxyUrl, ok.proxyUser, ok.proxyPass], [true, 'http://127.0.0.1:8080', 'user', 'пароль'], 'адрес обрезается, включённая галочка с корректным адресом сохраняется');
-  assert.deepEqual(normalizeSettings({ proxyEnabled: true, proxyUrl: 'ftp://x' }), { ...DEFAULT_SETTINGS }, 'не-http адрес: прокси выключен, все прокси-поля пустые');
-  assert.equal(normalizeSettings({ proxyEnabled: true, proxyUrl: 'http://a b:8080' }).proxyEnabled, false, 'пробелы в адресе не допускаются');
-  assert.equal(normalizeSettings({ proxyEnabled: true, proxyUrl: '' }).proxyEnabled, false, 'пустой адрес не включает прокси');
+  const ftp = normalizeSettings({ proxyEnabled: true, proxyUrl: 'ftp://x' });
+  assert.deepEqual([ftp.proxyEnabled, ftp.proxyUrl], [true, ''], 'не-http адрес отбрасывается, но галочка не сбрасывается — поля остаются на виду');
+  assert.equal(normalizeSettings({ proxyEnabled: true, proxyUrl: 'http://a b:8080' }).proxyUrl, '', 'пробелы в адресе не допускаются — адрес отбрасывается');
+  assert.equal(normalizeSettings({ proxyEnabled: true, proxyUrl: '' }).proxyEnabled, true, 'пустой адрес не сбрасывает галочку: хост без адреса прокси не применит');
   assert.deepEqual(normalizeSettings({ proxyUrl: 'https://p.example:3128', proxyUser: 5, proxyPass: null }), { ...DEFAULT_SETTINGS, proxyUrl: 'https://p.example:3128' }, 'не-строки в логине и пароле отбрасываются, адрес без галочки сохранён, прокси выключен');
   assert.equal(normalizeSettings({ proxyEnabled: true, proxyUrl: 'https://p.example:3128', proxyUser: 'u'.repeat(150) }).proxyUser.length, 100, 'логин ограничен 100 знаками');
 });

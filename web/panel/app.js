@@ -491,17 +491,18 @@ export function startApp({ engine, root }) {
     const s = state.settings;
     const repaint = repaintSettings;
     const number = (value, onChange, extra = {}) => h('input', { type: 'number', value: String(value), onchange: (event) => onChange(Number(event.target.value)).then(repaint), ...extra });
-    // Прокси сохраняется только с корректным адресом: иначе галочка «включено» осталась бы
-    // включённой при пустом/испорченном адресе, и перезапуск молча ушёл бы без прокси.
+    // Прокси: галочка и адрес независимы — галочку можно включить до заполнения адреса,
+    // поля появляются сразу с подсказкой. Не сохраняется только испорченный непустой
+    // адрес (нормализация его всё равно отбросила бы) — панель объясняет это текстом.
+    // Без валидного адреса прокси не заработает и так: хост его не применит.
     const saveProxy = (patch) => {
       const next = { ...state.settings, ...patch };
       const url = (next.proxyUrl ?? '').trim();
-      if (next.proxyEnabled && !/^https?:\/\/\S+$/.test(url)) {
-        ui.proxyProblem = 'Адрес прокси должен начинаться с http:// или https:// (например, http://127.0.0.1:8080) и не содержать пробелов.';
-        repaint();
-        return;
+      if (url !== '' && !/^https?:\/\/\S+$/.test(url)) {
+        ui.proxyProblem = 'Адрес прокси должен начинаться с http:// или https:// (например, http://127.0.0.1:8080) и не содержать пробелов — такой адрес не сохраняется.';
+      } else {
+        ui.proxyProblem = '';
       }
-      ui.proxyProblem = '';
       engine.updateSettings(patch).then(repaint);
     };
     const profileRow = (profile) => h('div', { class: 'row profile-row' },
@@ -607,6 +608,12 @@ export function startApp({ engine, root }) {
         draft.problem ? h('div', { class: 'step-error', text: draft.problem }) : null);
     };
 
+    // Текст под полями прокси: либо ответ на испорченный адрес из saveProxy, либо
+    // постоянное напоминание, пока прокси включён без корректного адреса.
+    const proxyNote = ui.proxyProblem || (s.proxyEnabled && !/^https?:\/\/\S+$/.test((s.proxyUrl ?? '').trim())
+      ? 'Прокси включён, но адрес пуст — впишите его в поле «Адрес прокси» (например, http://127.0.0.1:8080), иначе браузер пойдёт в интернет напрямую.'
+      : '');
+
     replace(els.settings,
       h('div', { class: 'card-title', text: 'Настройки' }),
       h('div', { class: 'card-title', text: 'Внешний вид' }),
@@ -650,13 +657,13 @@ export function startApp({ engine, root }) {
       field('Язык инструкции для ИИ', select([['ru', 'русский'], ['en', 'английский']], s.lang, (value) => engine.updateSettings({ lang: value }), { name: 'lang' })),
       h('div', { class: 'card-title' },
         h('span', { text: 'Прокси' }),
-        helpDot('Прокси', 'Встроенный браузер ходит в интернет через указанный HTTP-прокси: и страницы чатов, и всё, что сайты открывают сами. Панель и локальные файлы работают мимо прокси всегда. Если прокси запрашивает логин и пароль, они подставляются сами, без окна запроса. Смена настроек действует после перезапуска ChatHands.')),
+        helpDot('Прокси', 'Встроенный браузер ходит в интернет через указанный HTTP-прокси: и страницы чатов, и всё, что сайты открывают сами. Панель и локальные файлы работают мимо прокси всегда. Галочку можно включить сразу — поля появятся, адрес впишете следом. Если прокси запрашивает логин и пароль, они подставляются сами, без окна запроса. Смена настроек действует после перезапуска ChatHands.')),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.proxyEnabled, name: 'proxyEnabled', onchange: (event) => saveProxy({ proxyEnabled: event.target.checked }) }), h('span', { text: 'Использовать HTTP-прокси' })),
       s.proxyEnabled ? [
         field('Адрес прокси', h('input', { type: 'text', name: 'proxyUrl', value: s.proxyUrl, placeholder: 'http://адрес:порт', onchange: (event) => saveProxy({ proxyUrl: event.target.value }) }), 'Например: http://127.0.0.1:8080. Логин и пароль в адрес вписывать не нужно — для них есть отдельные поля.'),
         field('Логин прокси', h('input', { type: 'text', name: 'proxyUser', value: s.proxyUser, onchange: (event) => saveProxy({ proxyUser: event.target.value }) }), 'Пусто, если прокси не запрашивает логин.'),
         field('Пароль прокси', h('input', { type: 'password', name: 'proxyPass', value: s.proxyPass, onchange: (event) => saveProxy({ proxyPass: event.target.value }) }), 'Хранится вместе с остальными настройками в папке данных, как и входы на сайты.'),
-        ui.proxyProblem ? h('div', { class: 'step-error', text: ui.proxyProblem }) : null,
+        proxyNote ? h('div', { class: 'step-error', text: proxyNote }) : null,
       ] : null,
       h('div', { class: 'card-title', text: 'Подключения' }),
       ui.editing ? editor() : [

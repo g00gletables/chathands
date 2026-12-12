@@ -35,8 +35,10 @@ export function normalizeSettings(raw) {
   // Миграция со старых раздельных ключей councilRepliesA/B: берём большее и округляем до чётного.
   const legacyCouncilReplies = even(Math.min(20, Math.max(Number(source.councilRepliesA) || 0, Number(source.councilRepliesB) || 0, 2)));
   const experimentalModes = source.experimentalModes === true;
-  // Прокси: адрес — обязательно http(s) без пробелов; включённая галочка при испорченном
-  // адресе принудительно выключается, чтобы хост не получил прокси «вполсилы».
+  // Прокси: адрес — http(s) без пробелов, испорченный отбрасывается. Галочка живёт своей
+  // жизнью: её можно включить до заполнения адреса (поля появляются сразу), сбрасывать за
+  // пользователя нельзя. Прокси «вполсилы» не случится: хост включает прокси только когда
+  // галочка стоит И адрес валиден (проверка в LoadProxySettings).
   const proxyUrl = typeof source.proxyUrl === 'string' ? source.proxyUrl.trim().slice(0, 200) : '';
   const proxyUrlOk = /^https?:\/\/\S+$/.test(proxyUrl);
   return {
@@ -60,7 +62,7 @@ export function normalizeSettings(raw) {
     profileSort: source.profileSort === 'name' ? 'name' : 'added',
     maxAutoTurns: number(source.maxAutoTurns, 1, 200, DEFAULT_SETTINGS.maxAutoTurns),
     popups: ['window', 'browser', 'same'].includes(source.popups) ? source.popups : DEFAULT_SETTINGS.popups,
-    proxyEnabled: source.proxyEnabled === true && proxyUrlOk,
+    proxyEnabled: source.proxyEnabled === true,
     proxyUrl: proxyUrlOk ? proxyUrl : '',
     proxyUser: typeof source.proxyUser === 'string' ? source.proxyUser.slice(0, 100) : '',
     proxyPass: typeof source.proxyPass === 'string' ? source.proxyPass.slice(0, 100) : '',
