@@ -20,6 +20,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
   profileSort: 'added', // сортировка подключений в списке: added — по дате добавления, name — по имени
   maxAutoTurns: 20, // сколько блоков подряд выполнять без участия пользователя
   popups: 'window', // новые окна сайта: window | browser | same
+  proxyEnabled: false, // трафик встроенного браузера через HTTP-прокси (действует после перезапуска)
+  proxyUrl: '', // адрес прокси: http://адрес:порт
+  proxyUser: '', // логин прокси, если он их запрашивает
+  proxyPass: '', // пароль прокси, если он их запрашивает
   introDone: false,
 });
 
@@ -31,6 +35,10 @@ export function normalizeSettings(raw) {
   // Миграция со старых раздельных ключей councilRepliesA/B: берём большее и округляем до чётного.
   const legacyCouncilReplies = even(Math.min(20, Math.max(Number(source.councilRepliesA) || 0, Number(source.councilRepliesB) || 0, 2)));
   const experimentalModes = source.experimentalModes === true;
+  // Прокси: адрес — обязательно http(s) без пробелов; включённая галочка при испорченном
+  // адресе принудительно выключается, чтобы хост не получил прокси «вполсилы».
+  const proxyUrl = typeof source.proxyUrl === 'string' ? source.proxyUrl.trim().slice(0, 200) : '';
+  const proxyUrlOk = /^https?:\/\/\S+$/.test(proxyUrl);
   return {
     mode: ['manual', 'semi', 'auto'].includes(source.mode) ? source.mode : DEFAULT_SETTINGS.mode,
     lang: source.lang === 'en' ? 'en' : 'ru',
@@ -52,6 +60,10 @@ export function normalizeSettings(raw) {
     profileSort: source.profileSort === 'name' ? 'name' : 'added',
     maxAutoTurns: number(source.maxAutoTurns, 1, 200, DEFAULT_SETTINGS.maxAutoTurns),
     popups: ['window', 'browser', 'same'].includes(source.popups) ? source.popups : DEFAULT_SETTINGS.popups,
+    proxyEnabled: source.proxyEnabled === true && proxyUrlOk,
+    proxyUrl: proxyUrlOk ? proxyUrl : '',
+    proxyUser: typeof source.proxyUser === 'string' ? source.proxyUser.slice(0, 100) : '',
+    proxyPass: typeof source.proxyPass === 'string' ? source.proxyPass.slice(0, 100) : '',
     introDone: source.introDone === true,
   };
 }

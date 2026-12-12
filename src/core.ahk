@@ -315,7 +315,7 @@ class HandsText {
 
 ; ───────────────────────── ядро ─────────────────────────
 class HandsCore {
-    static Version := '0.2.67'
+    static Version := '0.2.68'
 
     ; Типы файлов, которые команда open открывает без включённого запуска программ.
     static SafeOpenTypes := HandsCore.MakeSet('txt md log csv tsv json xml yaml yml ini pdf png jpg jpeg gif bmp webp docx xlsx pptx rtf odt ods odp html htm')

@@ -34,7 +34,7 @@ test('настройки: неизвестное и испорченное за�
   assert.deepEqual(normalizeSettings(null), { ...DEFAULT_SETTINGS });
   assert.deepEqual(parseSettings('{не json'), { ...DEFAULT_SETTINGS });
   const s = normalizeSettings({ mode: 'turbo', lang: 'en', panelWidth: 5000, maxAutoTurns: 0, popups: 'x', autoSend: false, introDone: true, profileId: '../x', extra: 1 });
-  assert.deepEqual(s, { mode: 'manual', lang: 'en', profileId: 'chatgpt', panelWidth: 60, uiScale: 100, fontSize: 14, chatFontSize: 14, experimentalModes: false, interactionMode: 'tasks', dialogueIsCouncil: false, dialogueMaxTurns: 20, dialogueProfileA: 'chatgpt', dialogueProfileB: 'claude', dialoguePauseSeconds: 1, councilReplies: 2, councilRoles: false, autoClearOnProfileChange: true, profileSort: 'added', maxAutoTurns: 1, popups: 'window', introDone: true });
+  assert.deepEqual(s, { mode: 'manual', lang: 'en', profileId: 'chatgpt', panelWidth: 60, uiScale: 100, fontSize: 14, chatFontSize: 14, experimentalModes: false, interactionMode: 'tasks', dialogueIsCouncil: false, dialogueMaxTurns: 20, dialogueProfileA: 'chatgpt', dialogueProfileB: 'claude', dialoguePauseSeconds: 1, councilReplies: 2, councilRoles: false, autoClearOnProfileChange: true, profileSort: 'added', maxAutoTurns: 1, popups: 'window', proxyEnabled: false, proxyUrl: '', proxyUser: '', proxyPass: '', introDone: true });
   assert.deepEqual([normalizeSettings({ uiScale: 1, fontSize: 99 }).uiScale, normalizeSettings({ uiScale: 1, fontSize: 99 }).fontSize], [80, 20]);
   assert.deepEqual([normalizeSettings({ chatFontSize: 99 }).chatFontSize, normalizeSettings({ chatFontSize: 1 }).chatFontSize], [24, 10], 'размер шрифта диалога ограничен 10–24');
   assert.equal(normalizeSettings({ profileId: '' }).profileId, '', 'пустой profileId допускается');
@@ -45,6 +45,16 @@ test('настройки: неизвестное и испорченное за�
   assert.deepEqual([normalizeSettings({ councilReplies: 99 }).councilReplies, normalizeSettings({ councilReplies: 3 }).councilReplies, normalizeSettings({ councilRepliesA: 9, councilRepliesB: 1 }).councilReplies], [20, 4, 10], 'число ответов чётное, 2–20; старые раздельные ключи мигрируют в общее чётное');
   assert.equal(normalizeSettings({ autoSend: false }).autoSend, undefined, 'старый переключатель автоотправки удалён из настроек');
   assert.equal(normalizeProfile({ url: 'https://example.com', send: 'none' }).send, 'enter', 'старое отключение автоотправки преобразуется в Enter');
+});
+
+test('настройки: прокси — адрес валидируется, испорченный выключает прокси', () => {
+  const ok = normalizeSettings({ proxyEnabled: true, proxyUrl: ' http://127.0.0.1:8080 ', proxyUser: 'user', proxyPass: 'пароль' });
+  assert.deepEqual([ok.proxyEnabled, ok.proxyUrl, ok.proxyUser, ok.proxyPass], [true, 'http://127.0.0.1:8080', 'user', 'пароль'], 'адрес обрезается, включённая галочка с корректным адресом сохраняется');
+  assert.deepEqual(normalizeSettings({ proxyEnabled: true, proxyUrl: 'ftp://x' }), { ...DEFAULT_SETTINGS }, 'не-http адрес: прокси выключен, все прокси-поля пустые');
+  assert.equal(normalizeSettings({ proxyEnabled: true, proxyUrl: 'http://a b:8080' }).proxyEnabled, false, 'пробелы в адресе не допускаются');
+  assert.equal(normalizeSettings({ proxyEnabled: true, proxyUrl: '' }).proxyEnabled, false, 'пустой адрес не включает прокси');
+  assert.deepEqual(normalizeSettings({ proxyUrl: 'https://p.example:3128', proxyUser: 5, proxyPass: null }), { ...DEFAULT_SETTINGS, proxyUrl: 'https://p.example:3128' }, 'не-строки в логине и пароле отбрасываются, адрес без галочки сохранён, прокси выключен');
+  assert.equal(normalizeSettings({ proxyEnabled: true, proxyUrl: 'https://p.example:3128', proxyUser: 'u'.repeat(150) }).proxyUser.length, 100, 'логин ограничен 100 знаками');
 });
 
 test('память блоков: помнит последние, переживает сохранение', () => {

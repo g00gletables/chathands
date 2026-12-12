@@ -61,6 +61,9 @@ class HandsApp {
         this.appliedPanelWidth := 440
         this.popups := 'window'
         this.focusEmulation := true
+        this.proxyArgs := ''
+        this.proxyUser := ''
+        this.proxyPass := ''
         this.lastFocus := 'chat'
         this.cdpPending := Map()
         this.panelCrashes := 0
@@ -83,6 +86,7 @@ class HandsApp {
         this.focusEmulation := IniRead(this.core.iniPath, 'chat', 'focusEmulation', '1') != '0'
         savedWidth := IniRead(this.core.iniPath, 'window', 'panelWidth', '35')
         this.panelWidth := RegExMatch(savedWidth, '^\d{1,2}$') ? Min(Max(Integer(savedWidth), 20), 60) : 35
+        this.LoadProxySettings()
         problem := this.MissingFiles()
         if problem != '' {
             this.Alert('Не хватает файлов инструмента:`n' problem '`n`nРаспакуйте архив ChatHands заново.', 'ChatHands', 'Iconx')
@@ -145,12 +149,42 @@ class HandsApp {
     ; срабатывает намного раньше заданного.
     OpenEnvironment(userDataDir) {
         DirCreate(userDataDir)
-        return WebView2.CreateEnvironmentAsync(0, userDataDir, '', this.appDir '\' this.LoaderRel()).await2(90000)
+        ; Прокси задаётся аргументами браузера до запуска его процесса — потому действует
+        ; после перезапуска. Локальные адреса (панель — виртуальный хост, localhost) в
+        ; списке обхода: они мимо прокси всегда.
+        options := 0
+        if this.proxyArgs != ''
+            options := {AdditionalBrowserArguments: this.proxyArgs}
+        return WebView2.CreateEnvironmentAsync(options, userDataDir, '', this.appDir '\' this.LoaderRel()).await2(90000)
     }
 
     ; Шов: одна страница браузера внутри окна.
     NewController(env, hwnd) {
         return env.CreateCoreWebView2ControllerAsync(hwnd).await2(90000)
+    }
+
+    ; Прокси для встроенного браузера берётся из настроек панели (store\settings.txt —
+    ; плоский JSON, его пишет панель). Адрес превращается в аргументы браузера, логин и
+    ; пароль запоминаются для ответов на запрос аутентификации. Испорченный файл или адрес,
+    ; не похожий на http(s) без пробелов, — прокси просто выключен.
+    LoadProxySettings() {
+        this.proxyArgs := '', this.proxyUser := '', this.proxyPass := ''
+        parsed := HandsApp.FlatJson(this.ReadFileQuiet(this.dataDir '\store\settings.txt'))
+        if !parsed.Has('proxyEnabled') || !parsed.Has('proxyUrl') || parsed['proxyEnabled'] !== true
+            return
+        url := Trim(String(parsed['proxyUrl']))
+        if !RegExMatch(url, '^https?://\S+$')
+            return
+        this.proxyArgs := '--proxy-server=' url ' --proxy-bypass-list=localhost;127.0.0.1;' HandsApp.PanelHost
+        this.proxyUser := parsed.Has('proxyUser') ? String(parsed['proxyUser']) : ''
+        this.proxyPass := parsed.Has('proxyPass') ? String(parsed['proxyPass']) : ''
+    }
+
+    ; Чтение настроек при запуске: файла может не быть (первый запуск) — это не ошибка.
+    ReadFileQuiet(path) {
+        try return FileRead(path, 'UTF-8')
+        catch
+            return ''
     }
 
     BuildWindow() {
@@ -195,6 +229,8 @@ class HandsApp {
         view.add_ProcessFailed((sender, args) => this.OnProcessFailed('chat', args))
         ; Страница не должна запускать другие программы по ссылкам вида mailto: или ms-…:
         view.add_LaunchingExternalUriScheme((sender, args) => this.OnExternalScheme(args))
+        ; Прокси с логином и паролем: учётные данные подставляются сами, без окна запроса.
+        view.add_BasicAuthenticationRequested((sender, args) => this.OnBasicAuth(args))
         this.chatCtl.add_GotFocus((sender, args) => this.OnViewFocus('chat'))
         ; Наш сценарий попадает в каждую страницу чата до её собственных сценариев.
         ; Пока он не зарегистрирован, страницу открывать нельзя — поэтому здесь ожидание.
@@ -237,6 +273,21 @@ class HandsApp {
     }
 
     ; ───────────────────────── события страницы чата ─────────────────────────
+
+    ; Запрос логина и пароля (Basic-аутентификация): прокси или сам сайт. Различить их по
+    ; событию нельзя, поэтому при настроенном прокси учётные данные отдаются на любой такой
+    ; запрос; без данных ничего не подставляется — WebView2 покажет свой обычный запрос.
+    OnBasicAuth(args) {
+        try {
+            if this.proxyUser = '' && this.proxyPass = ''
+                return
+            response := args.Response
+            response.UserName := this.proxyUser
+            response.Password := this.proxyPass
+        } catch Any as err {
+            this.core.Log('proxy-auth', err)
+        }
+    }
 
     OnChatMessage(args) {
         try {
@@ -850,6 +901,156 @@ class HandsApp {
     ; Адрес, который можно открыть на месте страницы чата: http(s) без пробелов и кавычек.
     static IsPageUrl(url) {
         return StrLen(url) <= 2000 && RegExMatch(url, 'i)^https?://[^\s"<>\x00-\x1F\x7F]+$') != 0
+    }
+
+    ; Разбирает плоский JSON-объект в Map: ключ → строка/число/true/false. Хватает для
+    ; store\settings.txt — панель пишет туда плоский JSON. Вложенные объекты и массивы
+    ; пропускаются целиком (значением становится пустая строка); испорченный текст или
+    ; не-объект дают пустой Map — вызывающий просто не найдёт своих ключей.
+    static FlatJson(text) {
+        out := Map()
+        if !(text is String)
+            return out
+        i := 1
+        n := StrLen(text)
+        broken := false
+        done := false
+        ws() {
+            while i <= n && InStr(' `t`r`n', SubStr(text, i, 1))
+                i += 1
+        }
+        ; Строка с позиции открывающей кавычки; стандартные экранирования JSON.
+        jstr() {
+            value := ''
+            i += 1
+            while i <= n {
+                c := SubStr(text, i, 1)
+                if c = '"'
+                    return (i += 1, value)
+                if c != '\' {
+                    value .= c
+                    i += 1
+                    continue
+                }
+                i += 1
+                if i > n
+                    break
+                e := SubStr(text, i, 1)
+                i += 1
+                if e = '"' || e = '\' || e = '/'
+                    value .= e
+                else if e = 'n'
+                    value .= '`n'
+                else if e = 't'
+                    value .= '`t'
+                else if e = 'r'
+                    value .= '`r'
+                else if e = 'b'
+                    value .= '`b'
+                else if e = 'f'
+                    value .= '`f'
+                else if e = 'u' {
+                    hex := SubStr(text, i, 4)
+                    if RegExMatch(hex, '^[0-9a-fA-F]{4}$') {
+                        value .= Chr(Integer('0x' hex))
+                        i += 4
+                    } else
+                        return (broken := true, '')
+                } else
+                    return (broken := true, '')
+            }
+            broken := true
+            return ''
+        }
+        ; Не-строковое значение: true/false/null, число; вложенный объект или массив
+        ; пропускается целиком с учётом строк и экранирования.
+        jatom() {
+            rest := SubStr(text, i)
+            if SubStr(rest, 1, 4) = 'true'
+                return (i += 4, true)
+            if SubStr(rest, 1, 5) = 'false'
+                return (i += 5, false)
+            if SubStr(rest, 1, 4) = 'null'
+                return (i += 4, '')
+            if RegExMatch(rest, '^(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)', &m)
+                return (i += m.Len, Number(m[1]))
+            if SubStr(rest, 1, 1) = '{' || SubStr(rest, 1, 1) = '[' {
+                depth := 0
+                inStr := false
+                while i <= n {
+                    ch := SubStr(text, i, 1)
+                    if inStr {
+                        if ch = '\'
+                            i += 1
+                        else if ch = '"'
+                            inStr := false
+                    } else if ch = '"'
+                        inStr := true
+                    else if ch = '{' || ch = '['
+                        depth += 1
+                    else if ch = '}' || ch = ']' {
+                        depth -= 1
+                        if depth = 0
+                            return (i += 1, '')
+                    }
+                    i += 1
+                }
+                return (broken := true, '')
+            }
+            return (broken := true, '')
+        }
+        ws()
+        if i <= n && SubStr(text, i, 1) = '{' {
+            i += 1
+            loop {
+                ws()
+                if i > n {
+                    broken := true
+                    break
+                }
+                c := SubStr(text, i, 1)
+                if c = '}' {
+                    i += 1
+                    done := true
+                    break
+                }
+                if c != '"' {
+                    broken := true
+                    break
+                }
+                key := jstr()
+                if broken
+                    break
+                ws()
+                if i > n || SubStr(text, i, 1) != ':' {
+                    broken := true
+                    break
+                }
+                i += 1
+                ws()
+                if i > n {
+                    broken := true
+                    break
+                }
+                out[key] := SubStr(text, i, 1) = '"' ? jstr() : jatom()
+                if broken
+                    break
+                ws()
+                if i > n {
+                    broken := true
+                    break
+                }
+                c := SubStr(text, i, 1)
+                if c = ','
+                    i += 1
+                else if c != '}' {
+                    broken := true
+                    break
+                }
+            }
+        } else
+            broken := true
+        return (broken || !done) ? Map() : out
     }
 
     ; Источник адреса: схема, узел и порт в нижнем регистре; пустая строка — не http(s).
