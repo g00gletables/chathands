@@ -14,7 +14,7 @@ const OPS = {
   'fs.write': [2, 5], 'fs.mkdir': [1, 1], 'fs.move': [2, 3], 'fs.copy': [2, 3], 'fs.delete': [1, 1], 'proc.run': [1, 3],
   'proc.stop': [0, 0], 'shell.open': [1, 2], 'store.get': [1, 1], 'store.set': [2, 2], 'store.append': [2, 2], 'cfg.runPolicy': [0, 1], 'cfg.fullTrust': [0, 1],
   'chat.post': [1, 1], 'chat.cdp': [2, 2], 'chat.open': [1, 1], 'chat.nav': [1, 1], 'chat.focus': [0, 0], 'chat.devtools': [0, 0],
-  'app.layout': [1, 1], 'app.popups': [1, 1], 'app.attention': [0, 0], 'app.external': [1, 1], 'app.clearprofile': [0, 0], 'app.view': [1, 1],
+  'app.layout': [1, 1], 'app.popups': [1, 1], 'app.attention': [0, 0], 'app.external': [1, 1], 'app.clearprofile': [0, 0], 'app.view': [1, 1], 'app.applyproxy': [0, 0],
 };
 const STORE_KEYS = new Set(['settings', 'profiles', 'prompts', 'memory', 'blockStart', 'journal']);
 const SAFE_OPEN = new Set('txt md log csv tsv json xml yaml yml ini pdf png jpg jpeg gif bmp webp docx xlsx pptx rtf odt ods odp html htm'.split(' '));
@@ -104,6 +104,7 @@ export function createFakeHost(options = {}) {
     browserDataClears: 0,
     popups: [],
     attention: 0,
+    applyProxy: 0,
     chatUrl: '',
     runs: new Set(),
     /** Замена запуска программ: (команда, секунд) → {code, out, timedOut?, ms?, truncated?} или обещание. */
@@ -212,7 +213,7 @@ export function createFakeHost(options = {}) {
   }
 
   const core = {
-    hello: () => ['0.2.69', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
+    hello: () => ['0.2.70', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
     'ws.choose'() {
       if (!state.pick) throw new HandsError('cancelled', 'папка не выбрана');
       if (!/^[a-z]:\\[^\\]/i.test(state.pick) || /^[a-z]:\\(windows|program files|users)(\\|$)/i.test(state.pick)) throw new HandsError('bad_root', 'системная папка рабочей папкой быть не может');
@@ -470,6 +471,10 @@ export function createFakeHost(options = {}) {
     'app.view'(a) {
       if (a[0].length > 1048576) throw new HandsError('too_large', 'слишком большой HTML');
       state.viewHtml = a[0];
+      return [];
+    },
+    'app.applyproxy'() {
+      state.applyProxy += 1;
       return [];
     },
   };

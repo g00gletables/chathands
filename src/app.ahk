@@ -57,6 +57,8 @@ class HandsApp {
         this.draggingSplit := false
         this.ready := false
         this.closing := false
+        this.recreating := false
+        this.applyTries := 0
         this.panelWidth := 35
         this.appliedPanelWidth := 440
         this.popups := 'window'
@@ -149,9 +151,10 @@ class HandsApp {
     ; срабатывает намного раньше заданного.
     OpenEnvironment(userDataDir) {
         DirCreate(userDataDir)
-        ; Прокси задаётся аргументами браузера до запуска его процесса — потому действует
-        ; после перезапуска. Локальные адреса (панель — виртуальный хост, localhost) в
-        ; списке обхода: они мимо прокси всегда.
+        ; Прокси задаётся аргументами браузера до запуска его процесса. Локальные адреса
+        ; (панель — виртуальный хост, localhost) в списке обхода: они мимо прокси всегда.
+        ; Смена прокси без перезапуска инструмента — кнопка «Применить» (ApplyProxy):
+        ; она пересоздаёт страницы с новым окружением.
         options := 0
         if this.proxyArgs != ''
             options := {AdditionalBrowserArguments: this.proxyArgs}
@@ -585,6 +588,10 @@ class HandsApp {
                 FileAppend(html, viewFile, 'UTF-8')
                 this.Launch(viewFile)
                 return []
+            case 'app.applyproxy':
+                HandsApp.Need(fields, 0, 0, op)
+                this.ApplyProxy()
+                return []
         }
         return 'unknown'
     }
@@ -653,7 +660,7 @@ class HandsApp {
     ; Расставляет страницы: чат слева, панель справа. Панель получает заданную ширину,
     ; но чату всегда остаётся не меньше MinChatWidth.
     Layout() {
-        if !this.ready || this.closing
+        if !this.ready || this.closing || this.recreating
             return
         this.ClientSize(&width, &height)
         if width <= 0 || height <= 0
@@ -852,6 +859,89 @@ class HandsApp {
         this.panelCtl := 0
         this.env := 0
         this.Quit(0)
+    }
+
+    ; Применить прокси на лету, по кнопке «Применить» в настройках панели. Аргументы
+    ; браузера задаются при запуске его процесса, поэтому страницы пересоздаются: окно
+    ; и сам ChatHands остаются, перезапуск инструмента не нужен. Панель после этого
+    ; перезагружается (она живёт в том же браузерном процессе) и сама переоткрывает
+    ; страницу чата; логины сайтов сохраняются — папка данных та же.
+    ApplyProxy() {
+        if this.recreating || this.closing || !this.ready
+            throw HandsError('busy', 'страницы уже пересоздаются или окно закрывается')
+        this.recreating := true
+        this.LoadProxySettings()
+        try if this.loading {
+            this.loading.Text := 'Перезагружаем страницы…'
+            this.loading.Visible := true
+        }
+        for controller in [this.chatCtl, this.panelCtl]
+            try controller.Close()
+        this.chat := 0
+        this.panel := 0
+        this.chatCtl := 0
+        this.panelCtl := 0
+        this.env := 0
+        ; Браузерный процесс уходит не мгновенно, а новое окружение с той же папкой данных
+        ; прицепилось бы к живому процессу со старыми аргументами — ждём его завершения.
+        this.applyTries := 0
+        SetTimer(() => this.ApplyWait(), -300)
+    }
+
+    ApplyWait() {
+        if this.closing
+            return
+        if this.WebViewProcessAlive() {
+            this.applyTries += 1
+            if this.applyTries <= 40 {
+                SetTimer(() => this.ApplyWait(), -300)
+                return
+            }
+            ; Не дождались (~12 c): пересоздаём всё равно. Худший случай — окружение
+            ; прицепится к живому процессу со старым прокси; страницы останутся рабочими,
+            ; а в host.log останется запись о причине.
+            this.core.Log('apply-proxy', 'старый браузерный процесс не завершился сам, пересоздаём принудительно')
+        }
+        this.ApplyRecreate()
+    }
+
+    ApplyRecreate() {
+        this.recreating := false
+        if this.closing
+            return
+        try {
+            this.env := this.OpenEnvironment(this.dataDir '\webview')
+            this.chatCtl := this.NewController(this.env, this.gui.Hwnd)
+            this.panelCtl := this.NewController(this.env, this.gui.Hwnd)
+            this.chat := this.chatCtl.CoreWebView2
+            this.panel := this.panelCtl.CoreWebView2
+            this.SetupChat()
+            this.SetupPanel()
+            this.Layout()
+            this.panel.Navigate(HandsApp.PanelUrl)
+            if this.IsForeground()
+                try this.chatCtl.MoveFocus(0)
+        } catch Any as err {
+            this.core.Log('apply-proxy', err)
+            this.Alert('Не удалось пересоздать страницы после смены прокси.`n`n' HandsApp.ErrorText(err) '`n`nПодробности — в файле ' this.dataDir '\host.log', 'ChatHands', 'Iconx')
+        }
+        try if this.loading
+            this.loading.Visible := false
+    }
+
+    ; Жив ли ещё браузерный процесс с нашей папкой данных: ищем msedgewebview2.exe,
+    ; чья командная строка содержит наш путь. Спросить не удалось (WMI недоступен) —
+    ; считаем, что процесс ещё жив: безопаснее подождать, чем прицепиться к старому.
+    WebViewProcessAlive() {
+        try {
+            wmi := ComObjGet('winmgmts:{impersonationLevel=impersonate}!\\.\root\cimv2')
+            for process in wmi.ExecQuery("SELECT CommandLine FROM Win32_Process WHERE Name='msedgewebview2.exe'")
+                if InStr(String(process.CommandLine), this.dataDir '\webview')
+                    return true
+        } catch Any {
+            return true
+        }
+        return false
     }
 
     ; ───────────────────────── швы для проверки ─────────────────────────

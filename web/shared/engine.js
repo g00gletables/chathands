@@ -1187,6 +1187,22 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     }
   }
 
+  // Применить прокси сейчас: хост пересоздаёт страницы с новым браузерным процессом.
+  // Страница чата после этого переоткрывается сама, панель перезагружается — поэтому
+  // ответ операции может и не дойти: не считаем его отсутствие ошибкой.
+  async function applyProxy() {
+    if (state.running || state.pending > 0 || state.ask || state.conversation.active) {
+      notice('error', 'Сначала дождитесь завершения текущей работы или остановите её: сейчас страницы перезагрузятся.');
+      return;
+    }
+    notice('info', 'Применяем прокси: страницы перезагружаются…');
+    try {
+      await host.call('app.applyproxy');
+    } catch (err) {
+      notice('error', `Не удалось применить прокси: ${describeError(err).msg}`);
+    }
+  }
+
   async function updateSettings(patch) {
     const before = state.settings;
     if (!state.ready) {
@@ -1601,6 +1617,7 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     dropUnsent,
     dismissNotice,
     updateSettings,
+    applyProxy,
     clearEntries,
     clearBrowserData,
     saveProfiles,

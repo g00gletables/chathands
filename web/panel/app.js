@@ -657,8 +657,11 @@ export function startApp({ engine, root }) {
       field('Язык инструкции для ИИ', select([['ru', 'русский'], ['en', 'английский']], s.lang, (value) => engine.updateSettings({ lang: value }), { name: 'lang' })),
       h('div', { class: 'card-title' },
         h('span', { text: 'Прокси' }),
-        helpDot('Прокси', 'Встроенный браузер ходит в интернет через указанный HTTP-прокси: и страницы чатов, и всё, что сайты открывают сами. Панель и локальные файлы работают мимо прокси всегда. Галочку можно включить сразу — поля появятся, адрес впишете следом. Если прокси запрашивает логин и пароль, они подставляются сами, без окна запроса. Смена настроек действует после перезапуска ChatHands.')),
+        helpDot('Прокси', 'Встроенный браузер ходит в интернет через указанный HTTP-прокси: и страницы чатов, и всё, что сайты открывают сами. Панель и локальные файлы работают мимо прокси всегда. Галочку можно включить сразу — поля появятся, адрес впишете следом. Если прокси запрашивает логин и пароль, они подставляются сами, без окна запроса. Изменения вступают в силу по кнопке «Применить»: страницы перезагружаются, перезапуск ChatHands не нужен.')),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.proxyEnabled, name: 'proxyEnabled', onchange: (event) => saveProxy({ proxyEnabled: event.target.checked }) }), h('span', { text: 'Использовать HTTP-прокси' })),
+      h('div', { class: 'row' },
+        button('Применить', 'proxy-apply', () => engine.applyProxy(), { title: 'Пересоздаёт страницы с новыми настройками прокси. Перезапуск ChatHands не нужен.' }),
+        h('span', { class: 'hint', text: 'Страницы перезагрузятся: чат откроется заново, панель обновится. Перезапуск ChatHands не нужен.' })),
       s.proxyEnabled ? [
         field('Адрес прокси', h('input', { type: 'text', name: 'proxyUrl', value: s.proxyUrl, placeholder: 'http://адрес:порт', onchange: (event) => saveProxy({ proxyUrl: event.target.value }) }), 'Например: http://127.0.0.1:8080. Логин и пароль в адрес вписывать не нужно — для них есть отдельные поля.'),
         field('Логин прокси', h('input', { type: 'text', name: 'proxyUser', value: s.proxyUser, onchange: (event) => saveProxy({ proxyUser: event.target.value }) }), 'Пусто, если прокси не запрашивает логин.'),
