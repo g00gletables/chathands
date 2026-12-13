@@ -1,0 +1,350 @@
+diff --git a/PATCHES.md b/PATCHES.md
+index 6b3a955..bfe6b9a 100644
+--- a/PATCHES.md
++++ b/PATCHES.md
+@@ -2033,3 +2033,40 @@ tests/vectors/host-contract.tsv, README.md, docs/TZ.md).
+ **Версия.** 0.2.69 (package.json, src/core.ahk, tests/fake-host.mjs,
+ tests/vectors/host-contract.tsv, README.md, docs/TZ.md). В README счётчик модульных
+ сценариев поправлен на фактические 160 (после Раунда 45 оставался 159).
++
++---
++
++## Раунд 47 — кнопка «Применить» в прокси: без перезапуска ChatHands
++
++**Задача (UX из полевых проверок).** После заполнения адреса/логина/пароля прокси инструмент
++молчал: настройки применялись только при перезапуске ChatHands, а пользователь о нём не знал.
++Кнопка «Применить» вместо ручного перезапуска — правильное решение: аргументы
++браузера всё равно задаются только при запуске его процесса, пересоздание страниц
++неизбежно, но оно должно происходить само, незаметно для пользователя.
++
++**Как сделано (`src/app.ahk`, `web/shared/engine.js`, `web/panel/app.js`).** В карточке
++«Прокси» под галочкой появилась кнопка «Применить» (и для включения, и для отключения
++прокси). Панель вызывает новую операцию хоста `app.applyproxy`. Хост перечитывает настройки
++(`LoadProxySettings`), закрывает обе страницы и отпускает окружение — браузерный процесс
++уходит сам; новым окружением нельзя прицепиться к живому процессу со старыми аргументами,
++поэтому хост опрашивает (WMI, раз в 300 мс, до ~12 c), ушёл ли msedgewebview2.exe с нашей
++папкой данных, и только затем пересоздает окружение и обе страницы теми же швами
++(`OpenEnvironment`, `NewController`, `SetupChat`, `SetupPanel`). Окно и сам ChatHands при
++этом не перезапускаются; логины сайтов сохраняются — папка данных та же. Панель после
++пересоздания перезагружается и сама переоткрывает страницу чата (существующий стартовый
++поток `openChat`), поэтому пользователь видит только короткое «Перезагружаем страницы…» на
++месте стартовой надписи. Пока идёт пересоздание, `Layout` пропускается по флагу
++`recreating`; операция с повторным вызовом отвечает `busy`. Панель блокирует кнопку, пока
++идёт работа (задача, подтверждение, диалог), и показывает подсказку под кнопкой; в справке
++карточки «перезапустите ChatHands» заменено на «по кнопке «Применить»». Если за отведённое
++время процесс не уйдёт, пересоздание выполняется принудительно, а случай фиксируется в
++host.log; ошибка пересоздания показывается окном с логом.
++
++**Тесты.** Операция добавлена в модель хоста (`tests/fake-host.mjs`): счётчик вызовов,
++проверка арности; статическая проверка операций хоста (теперь их 32) проходит. Модульные
++тесты нормализации не менялись. Швы `ApplyProxy`/`ApplyWait`/`ApplyRecreate`/
++`WebViewProcessAlive` (закрытие страниц, ожидание процесса, пересоздание) накрываются при
++прогоне AHK-тестов на Windows — AutoHotkey на машине разработки недоступен.
++
++**Версия.** 0.2.70 (package.json, src/core.ahk, tests/fake-host.mjs,
++tests/vectors/host-contract.tsv, README.md, docs/TZ.md).
+diff --git a/README.md b/README.md
+index b969fa3..5ffafef 100644
+--- a/README.md
++++ b/README.md
+@@ -12,7 +12,7 @@ Windows и сам отправляет результат обратно в ча
+ > исходный код. Для человека порядок тот же: сначала «Как это устроено» и «Что это даёт»,
+ > затем установка и практика, в конце — проверка и разработка.
+ 
+-Версия 0.2.69. Логика покрыта автотестами (160 модульных сценария и 32 сценария в
++Версия 0.2.70. Логика покрыта автотестами (160 модульных сценария и 32 сценария в
+ настоящем браузере проходят), окно с
+ настоящим WebView2 проверено в работе. Полное описание требований — в
+ [docs/TZ.md](docs/TZ.md); о том, что проверено и что нет, — в разделе
+@@ -411,8 +411,9 @@ ChatHands и рабочую папку. Инструкции и результа
+ пока адреса нет (или он испорчен), панель это показывает, но прокси не применяется.
+ Через прокси ходит встроенный браузер: страницы чатов и всё, что сайты открывают сами;
+ панель и локальные файлы работают мимо прокси всегда. Если прокси требует логин и пароль,
+-они подставляются сами, без окна запроса. Настройки применяются при запуске ChatHands —
+-после изменения прокси перезапустите инструмент. Данные хранятся вместе с остальными
++они подставляются сами, без окна запроса. Изменения применяются по кнопке «Применить»:
++страницы пересоздаются с новым прокси (чат откроется заново, панель обновится, логины
++сайтов сохраняются), перезапуск ChatHands не нужен. Данные хранятся вместе с остальными
+ настройками в папке данных (`store\settings.txt`).
+ 
+ В сценарии «Общение моделей» задайте тему в общей ленте панели и выберите два разных
+diff --git a/docs/TZ.md b/docs/TZ.md
+index 00d5959..e0ea6bb 100644
+--- a/docs/TZ.md
++++ b/docs/TZ.md
+@@ -1,6 +1,6 @@
+ # ChatHands — техническое задание
+ 
+-Версия документа соответствует ChatHands 0.2.69. Документ описывает, что инструмент должен
++Версия документа соответствует ChatHands 0.2.70. Документ описывает, что инструмент должен
+ делать и каким правилам подчиняться. Состояние реализации и проверки каждого раздела — в
+ [разделе 11](#11-проверка-и-приёмка) и в `README.md`.
+ 
+diff --git a/package.json b/package.json
+index 1340d1e..869e7eb 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "chathands",
+-  "version": "0.2.69",
++  "version": "0.2.70",
+   "private": true,
+   "description": "ChatHands — «руки» для ИИ в обычном веб-чате: окно на AutoHotkey v2 и WebView2 выполняет команды ИИ в выбранной папке Windows",
+   "type": "module",
+diff --git a/src/app.ahk b/src/app.ahk
+index 140b0cd..fd458b3 100644
+--- a/src/app.ahk
++++ b/src/app.ahk
+@@ -57,6 +57,8 @@ class HandsApp {
+         this.draggingSplit := false
+         this.ready := false
+         this.closing := false
++        this.recreating := false
++        this.applyTries := 0
+         this.panelWidth := 35
+         this.appliedPanelWidth := 440
+         this.popups := 'window'
+@@ -149,9 +151,10 @@ class HandsApp {
+     ; срабатывает намного раньше заданного.
+     OpenEnvironment(userDataDir) {
+         DirCreate(userDataDir)
+-        ; Прокси задаётся аргументами браузера до запуска его процесса — потому действует
+-        ; после перезапуска. Локальные адреса (панель — виртуальный хост, localhost) в
+-        ; списке обхода: они мимо прокси всегда.
++        ; Прокси задаётся аргументами браузера до запуска его процесса. Локальные адреса
++        ; (панель — виртуальный хост, localhost) в списке обхода: они мимо прокси всегда.
++        ; Смена прокси без перезапуска инструмента — кнопка «Применить» (ApplyProxy):
++        ; она пересоздаёт страницы с новым окружением.
+         options := 0
+         if this.proxyArgs != ''
+             options := {AdditionalBrowserArguments: this.proxyArgs}
+@@ -585,6 +588,10 @@ class HandsApp {
+                 FileAppend(html, viewFile, 'UTF-8')
+                 this.Launch(viewFile)
+                 return []
++            case 'app.applyproxy':
++                HandsApp.Need(fields, 0, 0, op)
++                this.ApplyProxy()
++                return []
+         }
+         return 'unknown'
+     }
+@@ -653,7 +660,7 @@ class HandsApp {
+     ; Расставляет страницы: чат слева, панель справа. Панель получает заданную ширину,
+     ; но чату всегда остаётся не меньше MinChatWidth.
+     Layout() {
+-        if !this.ready || this.closing
++        if !this.ready || this.closing || this.recreating
+             return
+         this.ClientSize(&width, &height)
+         if width <= 0 || height <= 0
+@@ -854,6 +861,89 @@ class HandsApp {
+         this.Quit(0)
+     }
+ 
++    ; Применить прокси на лету, по кнопке «Применить» в настройках панели. Аргументы
++    ; браузера задаются при запуске его процесса, поэтому страницы пересоздаются: окно
++    ; и сам ChatHands остаются, перезапуск инструмента не нужен. Панель после этого
++    ; перезагружается (она живёт в том же браузерном процессе) и сама переоткрывает
++    ; страницу чата; логины сайтов сохраняются — папка данных та же.
++    ApplyProxy() {
++        if this.recreating || this.closing || !this.ready
++            throw HandsError('busy', 'страницы уже пересоздаются или окно закрывается')
++        this.recreating := true
++        this.LoadProxySettings()
++        try if this.loading {
++            this.loading.Text := 'Перезагружаем страницы…'
++            this.loading.Visible := true
++        }
++        for controller in [this.chatCtl, this.panelCtl]
++            try controller.Close()
++        this.chat := 0
++        this.panel := 0
++        this.chatCtl := 0
++        this.panelCtl := 0
++        this.env := 0
++        ; Браузерный процесс уходит не мгновенно, а новое окружение с той же папкой данных
++        ; прицепилось бы к живому процессу со старыми аргументами — ждём его завершения.
++        this.applyTries := 0
++        SetTimer(() => this.ApplyWait(), -300)
++    }
++
++    ApplyWait() {
++        if this.closing
++            return
++        if this.WebViewProcessAlive() {
++            this.applyTries += 1
++            if this.applyTries <= 40 {
++                SetTimer(() => this.ApplyWait(), -300)
++                return
++            }
++            ; Не дождались (~12 c): пересоздаём всё равно. Худший случай — окружение
++            ; прицепится к живому процессу со старым прокси; страницы останутся рабочими,
++            ; а в host.log останется запись о причине.
++            this.core.Log('apply-proxy', 'старый браузерный процесс не завершился сам, пересоздаём принудительно')
++        }
++        this.ApplyRecreate()
++    }
++
++    ApplyRecreate() {
++        this.recreating := false
++        if this.closing
++            return
++        try {
++            this.env := this.OpenEnvironment(this.dataDir '\webview')
++            this.chatCtl := this.NewController(this.env, this.gui.Hwnd)
++            this.panelCtl := this.NewController(this.env, this.gui.Hwnd)
++            this.chat := this.chatCtl.CoreWebView2
++            this.panel := this.panelCtl.CoreWebView2
++            this.SetupChat()
++            this.SetupPanel()
++            this.Layout()
++            this.panel.Navigate(HandsApp.PanelUrl)
++            if this.IsForeground()
++                try this.chatCtl.MoveFocus(0)
++        } catch Any as err {
++            this.core.Log('apply-proxy', err)
++            this.Alert('Не удалось пересоздать страницы после смены прокси.`n`n' HandsApp.ErrorText(err) '`n`nПодробности — в файле ' this.dataDir '\host.log', 'ChatHands', 'Iconx')
++        }
++        try if this.loading
++            this.loading.Visible := false
++    }
++
++    ; Жив ли ещё браузерный процесс с нашей папкой данных: ищем msedgewebview2.exe,
++    ; чья командная строка содержит наш путь. Спросить не удалось (WMI недоступен) —
++    ; считаем, что процесс ещё жив: безопаснее подождать, чем прицепиться к старому.
++    WebViewProcessAlive() {
++        try {
++            wmi := ComObjGet('winmgmts:{impersonationLevel=impersonate}!\\.\root\cimv2')
++            for process in wmi.ExecQuery("SELECT CommandLine FROM Win32_Process WHERE Name='msedgewebview2.exe'")
++                if InStr(String(process.CommandLine), this.dataDir '\webview')
++                    return true
++        } catch Any {
++            return true
++        }
++        return false
++    }
++
+     ; ───────────────────────── швы для проверки ─────────────────────────
+ 
+     Alert(text, title, icon) {
+diff --git a/src/core.ahk b/src/core.ahk
+index 134cac9..7ab1faf 100644
+--- a/src/core.ahk
++++ b/src/core.ahk
+@@ -315,7 +315,7 @@ class HandsText {
+ 
+ ; ───────────────────────── ядро ─────────────────────────
+ class HandsCore {
+-    static Version := '0.2.69'
++    static Version := '0.2.70'
+ 
+     ; Типы файлов, которые команда open открывает без включённого запуска программ.
+     static SafeOpenTypes := HandsCore.MakeSet('txt md log csv tsv json xml yaml yml ini pdf png jpg jpeg gif bmp webp docx xlsx pptx rtf odt ods odp html htm')
+diff --git a/tests/fake-host.mjs b/tests/fake-host.mjs
+index ea8bd6f..0ae1ce7 100644
+--- a/tests/fake-host.mjs
++++ b/tests/fake-host.mjs
+@@ -14,7 +14,7 @@ const OPS = {
+   'fs.write': [2, 5], 'fs.mkdir': [1, 1], 'fs.move': [2, 3], 'fs.copy': [2, 3], 'fs.delete': [1, 1], 'proc.run': [1, 3],
+   'proc.stop': [0, 0], 'shell.open': [1, 2], 'store.get': [1, 1], 'store.set': [2, 2], 'store.append': [2, 2], 'cfg.runPolicy': [0, 1], 'cfg.fullTrust': [0, 1],
+   'chat.post': [1, 1], 'chat.cdp': [2, 2], 'chat.open': [1, 1], 'chat.nav': [1, 1], 'chat.focus': [0, 0], 'chat.devtools': [0, 0],
+-  'app.layout': [1, 1], 'app.popups': [1, 1], 'app.attention': [0, 0], 'app.external': [1, 1], 'app.clearprofile': [0, 0], 'app.view': [1, 1],
++  'app.layout': [1, 1], 'app.popups': [1, 1], 'app.attention': [0, 0], 'app.external': [1, 1], 'app.clearprofile': [0, 0], 'app.view': [1, 1], 'app.applyproxy': [0, 0],
+ };
+ const STORE_KEYS = new Set(['settings', 'profiles', 'prompts', 'memory', 'blockStart', 'journal']);
+ const SAFE_OPEN = new Set('txt md log csv tsv json xml yaml yml ini pdf png jpg jpeg gif bmp webp docx xlsx pptx rtf odt ods odp html htm'.split(' '));
+@@ -104,6 +104,7 @@ export function createFakeHost(options = {}) {
+     browserDataClears: 0,
+     popups: [],
+     attention: 0,
++    applyProxy: 0,
+     chatUrl: '',
+     runs: new Set(),
+     /** Замена запуска программ: (команда, секунд) → {code, out, timedOut?, ms?, truncated?} или обещание. */
+@@ -212,7 +213,7 @@ export function createFakeHost(options = {}) {
+   }
+ 
+   const core = {
+-    hello: () => ['0.2.69', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
++    hello: () => ['0.2.70', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
+     'ws.choose'() {
+       if (!state.pick) throw new HandsError('cancelled', 'папка не выбрана');
+       if (!/^[a-z]:\\[^\\]/i.test(state.pick) || /^[a-z]:\\(windows|program files|users)(\\|$)/i.test(state.pick)) throw new HandsError('bad_root', 'системная папка рабочей папкой быть не может');
+@@ -472,6 +473,10 @@ export function createFakeHost(options = {}) {
+       state.viewHtml = a[0];
+       return [];
+     },
++    'app.applyproxy'() {
++      state.applyProxy += 1;
++      return [];
++    },
+   };
+ 
+   /** Запрос: значения ответа либо исключение HandsError. */
+diff --git a/tests/vectors/host-contract.tsv b/tests/vectors/host-contract.tsv
+index 41e6bf5..3523b85 100644
+--- a/tests/vectors/host-contract.tsv
++++ b/tests/vectors/host-contract.tsv
+@@ -90,7 +90,7 @@ store.append	settings	x	=>	err	bad_args
+ store.set	journal	x	=>	err	bad_args
+ 
+ # запуск программ: выключен, пока пользователь не включит его в окне Windows
+-hello	=>	ok	0.2.69	*	*	*	deny	*	0	*	0
++hello	=>	ok	0.2.70	*	*	*	deny	*	0	*	0
+ cfg.runPolicy	=>	ok	deny	0
+ proc.run	echo 1	=>	err	run_disabled
+ fs.write	tool.exe	MZ	=>	ok	2	0	utf-8
+diff --git a/web/panel/app.js b/web/panel/app.js
+index 8f5cce0..4618d96 100644
+--- a/web/panel/app.js
++++ b/web/panel/app.js
+@@ -657,8 +657,11 @@ export function startApp({ engine, root }) {
+       field('Язык инструкции для ИИ', select([['ru', 'русский'], ['en', 'английский']], s.lang, (value) => engine.updateSettings({ lang: value }), { name: 'lang' })),
+       h('div', { class: 'card-title' },
+         h('span', { text: 'Прокси' }),
+-        helpDot('Прокси', 'Встроенный браузер ходит в интернет через указанный HTTP-прокси: и страницы чатов, и всё, что сайты открывают сами. Панель и локальные файлы работают мимо прокси всегда. Галочку можно включить сразу — поля появятся, адрес впишете следом. Если прокси запрашивает логин и пароль, они подставляются сами, без окна запроса. Смена настроек действует после перезапуска ChatHands.')),
++        helpDot('Прокси', 'Встроенный браузер ходит в интернет через указанный HTTP-прокси: и страницы чатов, и всё, что сайты открывают сами. Панель и локальные файлы работают мимо прокси всегда. Галочку можно включить сразу — поля появятся, адрес впишете следом. Если прокси запрашивает логин и пароль, они подставляются сами, без окна запроса. Изменения вступают в силу по кнопке «Применить»: страницы перезагружаются, перезапуск ChatHands не нужен.')),
+       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.proxyEnabled, name: 'proxyEnabled', onchange: (event) => saveProxy({ proxyEnabled: event.target.checked }) }), h('span', { text: 'Использовать HTTP-прокси' })),
++      h('div', { class: 'row' },
++        button('Применить', 'proxy-apply', () => engine.applyProxy(), { title: 'Пересоздаёт страницы с новыми настройками прокси. Перезапуск ChatHands не нужен.' }),
++        h('span', { class: 'hint', text: 'Страницы перезагрузятся: чат откроется заново, панель обновится. Перезапуск ChatHands не нужен.' })),
+       s.proxyEnabled ? [
+         field('Адрес прокси', h('input', { type: 'text', name: 'proxyUrl', value: s.proxyUrl, placeholder: 'http://адрес:порт', onchange: (event) => saveProxy({ proxyUrl: event.target.value }) }), 'Например: http://127.0.0.1:8080. Логин и пароль в адрес вписывать не нужно — для них есть отдельные поля.'),
+         field('Логин прокси', h('input', { type: 'text', name: 'proxyUser', value: s.proxyUser, onchange: (event) => saveProxy({ proxyUser: event.target.value }) }), 'Пусто, если прокси не запрашивает логин.'),
+diff --git a/web/shared/engine.js b/web/shared/engine.js
+index 86fa8e6..0b148ed 100644
+--- a/web/shared/engine.js
++++ b/web/shared/engine.js
+@@ -1187,6 +1187,22 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
+     }
+   }
+ 
++  // Применить прокси сейчас: хост пересоздаёт страницы с новым браузерным процессом.
++  // Страница чата после этого переоткрывается сама, панель перезагружается — поэтому
++  // ответ операции может и не дойти: не считаем его отсутствие ошибкой.
++  async function applyProxy() {
++    if (state.running || state.pending > 0 || state.ask || state.conversation.active) {
++      notice('error', 'Сначала дождитесь завершения текущей работы или остановите её: сейчас страницы перезагрузятся.');
++      return;
++    }
++    notice('info', 'Применяем прокси: страницы перезагружаются…');
++    try {
++      await host.call('app.applyproxy');
++    } catch (err) {
++      notice('error', `Не удалось применить прокси: ${describeError(err).msg}`);
++    }
++  }
++
+   async function updateSettings(patch) {
+     const before = state.settings;
+     if (!state.ready) {
+@@ -1601,6 +1617,7 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
+     dropUnsent,
+     dismissNotice,
+     updateSettings,
++    applyProxy,
+     clearEntries,
+     clearBrowserData,
+     saveProfiles,
