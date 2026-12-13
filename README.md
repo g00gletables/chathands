@@ -67,7 +67,7 @@ Windows и сам отправляет результат обратно в ча
 
 ## Запуск
 
-1. Положите экзешник из архива [AutoHotkey v2](https://www.autohotkey.com/) (zip) в папку
+1. Положите экзешник [AutoHotkey v2](https://www.autohotkey.com/) в папку
    `bin\ahk` рядом с `ChatHands.cmd`: 64-разрядный `AutoHotkey64.exe` или 32-разрядный
    `AutoHotkey32.exe` — батник найдёт его там. Права администратора не нужны.
    Вместо этого можно установить AutoHotkey v2 обычным установщиком (в нём достаточно
