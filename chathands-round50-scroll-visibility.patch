@@ -1,0 +1,654 @@
+diff --git a/PATCHES.md b/PATCHES.md
+index 6f3b4b3..dbd78e5 100644
+--- a/PATCHES.md
++++ b/PATCHES.md
+@@ -2130,3 +2130,50 @@ tests/vectors/host-contract.tsv, README.md, docs/TZ.md).
+ 
+ **Версия.** 0.2.72 (package.json, src/core.ahk, tests/fake-host.mjs,
+ tests/vectors/host-contract.tsv, README.md, docs/TZ.md).
++
++---
++
++## Раунд 50 — страница в кадре: прижим прокрутки при генерации и объяснения вместо тишины
++
++**Задача (полевые проверки ГигаЧата).** Ответ ИИ с блоком команд не виден панели даже после
++перезагрузки вкладки — на ГигаЧате перезагрузка, спасавшая Алису и Gemini, не помогает. Вторая
++просьба: нужна постоянная прокрутка страницы вниз при генерации (или иной способ), чтобы
++содержимое не опускалось за нижнюю границу. Смотр в код показал две слепые зоны. Первая:
++сценарий страницы ничего не прижимает — растущий ответ уезжает за нижний край, а сайты с
++ленивым показом держат в разметке только то, что попало в кадр; пока вкладка не долистана до
++низа, свежего текста на странице нет вовсе, и перезагрузка не помогает: сайт открывает разговор
++там, где решил, и хвост (последние блоки) в разметку не попадает. Вторая: когда ответа на
++странице нет совсем (обрезан, свёрнут кнопкой «Показать ещё», не долистан) или блок на странице
++обрывается без закрытия, панель молчит — обмен висит без единого объяснения, и остаётся только
++лечить его вслепую перезагрузками.
++
++**Как сделано (`web/agent/agent.src.js`, `web/shared/engine.js`).** Прокрутка: пока ожидание
++вооружено (сообщение отправлено, ответ не доставлен), при каждом осмотре страницы и при
++каждом такте страховочного таймера к низу прижимаются прокручиваемые контейнеры вокруг
++последнего текста страницы и сам прокручиваемый документ (`pinBottom`): растущий ответ не
++уезжает за нижнюю границу, а ленивые сайты держат свежий текст в разметке. Один раз прижим
++делается и при открытии вкладки — после перезагрузки хвост разговора попадает в кадр и в
++разметку. Прокрутка только вертикальная, мелкие прокручиваемые списки (меню, сайдбары) не
++задеваются: прижимаются лишь достаточно высокие контейнеры-предки последнего текста. Сбор
++текста: рамки того же происхождения больше не пропускаются — если сайт показывает разговор
++внутри своей iframe, её текст собирается как свой (чужая рамка документ не отдаёт и
++пропускается как раньше). Диагностика: решение вынесено в чистые функции `noBlockDue` и
++`truncationDue`. Ждём ответ, а на странице нет ни одного «@@PC» и тишина стоит дольше
++предельного размышления (90 секунд) — страница сообщает панели (`noblock`), панель пишет в
++журнал и показывает предупреждение с выходом: прокрутить вкладку вниз, развернуть ответ,
++обновить вкладку. Ответа не ждём (история после перезагрузки, чтение разговора), «@@PC» на
++странице есть, но последний блок начат и не закрыт, а страница неподвижна дольше 12 секунд —
++живая печать страницу меняет, значит закрытия не появится: сайт обрезал или свернул ответ
++(`truncated`), панель подсказывает развернуть его целиком. Предупреждения однократны на
++ожидание и снимаются, когда блок закрывается или исчезает; при новом вооружении флаги
++сбрасываются. Автоматика этими сообщениями не останавливается — это подсказки, а не тормоз.
++
++**Тесты.** Новые сценарии: `noBlockDue` и `truncationDue` (все грани решений — ожидание,
++наличие отметки, закрытость, срок, повтор), `noblock` даёт запись в журнале и предупреждение
++без предохранителя, `truncated` даёт подсказку и не создаёт карточку блока. Всего 168
++модульных сценариев. Бандл агента пересобран (`npm run build`), статическая проверка проходит.
++Швы страницы (`pinBottom`, таймеры, наблюдатель) в Node не эмулируются — накрываются
++браузерными тестами, которые остаются отложенными до появления Chromium.
++
++**Версия.** 0.2.73 (package.json, src/core.ahk, tests/fake-host.mjs,
++tests/vectors/host-contract.tsv, README.md, docs/TZ.md).
+diff --git a/README.md b/README.md
+index 1609947..c43259a 100644
+--- a/README.md
++++ b/README.md
+@@ -12,7 +12,7 @@ Windows и сам отправляет результат обратно в ча
+ > исходный код. Для человека порядок тот же: сначала «Как это устроено» и «Что это даёт»,
+ > затем установка и практика, в конце — проверка и разработка.
+ 
+-Версия 0.2.72. Логика покрыта автотестами (164 модульных сценария и 32 сценария в
++Версия 0.2.73. Логика покрыта автотестами (168 модульных сценариев и 32 сценария в
+ настоящем браузере проходят), окно с
+ настоящим WebView2 проверено в работе. Полное описание требований — в
+ [docs/TZ.md](docs/TZ.md); о том, что проверено и что нет, — в разделе
+diff --git a/docs/TZ.md b/docs/TZ.md
+index 94167a4..74e0a72 100644
+--- a/docs/TZ.md
++++ b/docs/TZ.md
+@@ -1,6 +1,6 @@
+ # ChatHands — техническое задание
+ 
+-Версия документа соответствует ChatHands 0.2.72. Документ описывает, что инструмент должен
++Версия документа соответствует ChatHands 0.2.73. Документ описывает, что инструмент должен
+ делать и каким правилам подчиняться. Состояние реализации и проверки каждого раздела — в
+ [разделе 11](#11-проверка-и-приёмка) и в `README.md`.
+ 
+diff --git a/package.json b/package.json
+index ef34ee8..9f8c65e 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "chathands",
+-  "version": "0.2.72",
++  "version": "0.2.73",
+   "private": true,
+   "description": "ChatHands — «руки» для ИИ в обычном веб-чате: окно на AutoHotkey v2 и WebView2 выполняет команды ИИ в выбранной папке Windows",
+   "type": "module",
+diff --git a/src/core.ahk b/src/core.ahk
+index 8f86ec3..bcc7deb 100644
+--- a/src/core.ahk
++++ b/src/core.ahk
+@@ -315,7 +315,7 @@ class HandsText {
+ 
+ ; ───────────────────────── ядро ─────────────────────────
+ class HandsCore {
+-    static Version := '0.2.72'
++    static Version := '0.2.73'
+ 
+     ; Типы файлов, которые команда open открывает без включённого запуска программ.
+     static SafeOpenTypes := HandsCore.MakeSet('txt md log csv tsv json xml yaml yml ini pdf png jpg jpeg gif bmp webp docx xlsx pptx rtf odt ods odp html htm')
+diff --git a/tests/fake-host.mjs b/tests/fake-host.mjs
+index 1e9af3f..6a252e8 100644
+--- a/tests/fake-host.mjs
++++ b/tests/fake-host.mjs
+@@ -213,7 +213,7 @@ export function createFakeHost(options = {}) {
+   }
+ 
+   const core = {
+-    hello: () => ['0.2.72', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
++    hello: () => ['0.2.73', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
+     'ws.choose'() {
+       if (!state.pick) throw new HandsError('cancelled', 'папка не выбрана');
+       if (!/^[a-z]:\\[^\\]/i.test(state.pick) || /^[a-z]:\\(windows|program files|users)(\\|$)/i.test(state.pick)) throw new HandsError('bad_root', 'системная папка рабочей папкой быть не может');
+diff --git a/tests/unit/engine.test.mjs b/tests/unit/engine.test.mjs
+index 68f9996..e8e33b6 100644
+--- a/tests/unit/engine.test.mjs
++++ b/tests/unit/engine.test.mjs
+@@ -331,6 +331,37 @@ test('пропажа приметы отправленного сообщени
+   }
+ });
+ 
++test('молчание без блоков (noblock) — объяснение, а не тишина', async () => {
++  const t = await createRig({ mode: 'auto' });
++  try {
++    t.chat.hello();
++    t.chat.userSends();
++    t.chat.emit({ t: 'noblock', href: 'https://chat.test/гигачат' });
++    await settle();
++    assert.ok(t.engine.state.journal.some((line) => line.includes('нет ни одного блока @@PC')), 'запись в журнале');
++    assert.ok(t.engine.state.notices.some((n) => n.kind === 'warn' && n.text.includes('блоков «@@PC» на ней нет')), 'предупреждение с выходом показано');
++    // Диагностика не останавливает автоматику: обмен продолжается, если ответ появится.
++    assert.equal(t.engine.state.hold, false);
++  } finally {
++    t.cleanup();
++  }
++});
++
++test('оборванный блок на странице (truncated) — подсказка развернуть ответ', async () => {
++  const t = await createRig({ mode: 'auto' });
++  try {
++    t.chat.hello();
++    t.chat.emit({ t: 'truncated', partial: '@@PC {"id":"9","steps":[["fs.write","x.txt"' });
++    await settle();
++    assert.ok(t.engine.state.journal.some((line) => line.includes('оборван')), 'запись в журнале');
++    assert.ok(t.engine.state.notices.some((n) => n.kind === 'warn' && n.text.includes('без закрытия')), 'подсказка показана');
++    // Обрывок не создаёт карточку блока: это сообщение о состоянии страницы.
++    assert.equal(t.engine.state.entries.length, 0);
++  } finally {
++    t.cleanup();
++  }
++});
++
+ test('блок без маркера конца (grace) выполняется сам и пишется в журнал', async () => {
+   const t = await createRig({ mode: 'auto' });
+   try {
+diff --git a/tests/unit/reply.test.mjs b/tests/unit/reply.test.mjs
+index 5d07d2d..e586d0b 100644
+--- a/tests/unit/reply.test.mjs
++++ b/tests/unit/reply.test.mjs
+@@ -34,11 +34,11 @@ function extractFn(name) {
+   return source;
+ }
+ 
+-const names = ['hashText', 'blockKey', 'lastMarkerLine', 'scanReply', 'hasOpenReply', 'markerGate'];
++const names = ['hashText', 'blockKey', 'lastMarkerLine', 'scanReply', 'hasOpenReply', 'markerGate', 'noBlockDue', 'truncationDue'];
+ const fn = new Function(
+   `${names.map(extractFn).join('\n')}; return { ${names.join(', ')} };`,
+ )();
+-const { scanReply, blockKey, hasOpenReply, markerGate } = fn;
++const { scanReply, blockKey, hasOpenReply, markerGate, noBlockDue, truncationDue } = fn;
+ 
+ const promptFull = [
+   'ChatHands ведёт между тобой и второй моделью последовательный диалог. Это обычное сообщение, не команда для компьютера.',
+@@ -111,3 +111,20 @@ test('гейт маркера: без маркера блок держится,
+   assert.deepEqual(markerGate(false, true, 0, 12000, 12000), { deliver: true, grace: true }, 'ровно срок — уже отдаётся');
+   assert.deepEqual(markerGate(false, false, 0, 13000, 12000), { deliver: false, grace: false }, 'не вооружено — гейт не работает (без ожидания sealed и так true)');
+ });
++
++test('noBlockDue: молчание без блоков признаётся только у ждущего, неподвижного дольше предела и ещё не предупреждённого', () => {
++  assert.equal(noBlockDue(true, false, 90000, 90000, false), true);
++  assert.equal(noBlockDue(true, false, 89000, 90000, false), false, 'тишина ещё в пределах размышления');
++  assert.equal(noBlockDue(true, true, 90000, 90000, false), false, 'блоки на странице есть — дело не в показе');
++  assert.equal(noBlockDue(false, false, 90000, 90000, false), false, 'ответа не ждём');
++  assert.equal(noBlockDue(true, false, 90000, 90000, true), false, 'уже предупреждено — не повторяем');
++});
++
++test('truncationDue: оборванный блок признаётся у не ждущего, с отметкой, без закрытия и после срока', () => {
++  assert.equal(truncationDue(false, true, false, 12000, 12000, false), true);
++  assert.equal(truncationDue(false, true, false, 11000, 12000, false), false, 'страница живая — модель может печатать');
++  assert.equal(truncationDue(false, true, true, 12000, 12000, false), false, 'последний блок закрыт — обрыва нет');
++  assert.equal(truncationDue(true, true, false, 12000, 12000, false), false, 'ждём ответ: обрыв покажет плашка тишины, не это');
++  assert.equal(truncationDue(false, false, false, 12000, 12000, false), false, 'блоков на странице нет');
++  assert.equal(truncationDue(false, true, false, 12000, 12000, true), false, 'уже предупреждено — не повторяем');
++});
+diff --git a/tests/vectors/host-contract.tsv b/tests/vectors/host-contract.tsv
+index 82d27a2..a8d6f24 100644
+--- a/tests/vectors/host-contract.tsv
++++ b/tests/vectors/host-contract.tsv
+@@ -90,7 +90,7 @@ store.append	settings	x	=>	err	bad_args
+ store.set	journal	x	=>	err	bad_args
+ 
+ # запуск программ: выключен, пока пользователь не включит его в окне Windows
+-hello	=>	ok	0.2.72	*	*	*	deny	*	0	*	0
++hello	=>	ok	0.2.73	*	*	*	deny	*	0	*	0
+ cfg.runPolicy	=>	ok	deny	0
+ proc.run	echo 1	=>	err	run_disabled
+ fs.write	tool.exe	MZ	=>	ok	2	0	utf-8
+diff --git a/web/agent/agent.bundle.js b/web/agent/agent.bundle.js
+index 1536b8c..a3629fd 100644
+--- a/web/agent/agent.bundle.js
++++ b/web/agent/agent.bundle.js
+@@ -214,6 +214,19 @@ function collectText() {
+       }
+       if (child.nodeType !== 1) continue;
+       const tag = child.tagName.toUpperCase();
++      if (tag === 'IFRAME') {
++        // Рамка обычно чужая (реклама, виджет) и пропускается дальше как SKIP_TAGS; но
++        // часть сайтов показывает сам разговор внутри своей рамки того же происхождения:
++        // её текст собираем как свой. Чужая рамка contentDocument не отдаёт — пропускается.
++        let inner = null;
++        try { inner = child.contentDocument; } catch { inner = null; }
++        if (inner && inner.body) {
++          push('\n', null);
++          walk(inner.body);
++          push('\n', null);
++        }
++        continue;
++      }
+       if (SKIP_TAGS.has(tag) || child === composer || child.isContentEditable) continue;
+       const boundary = BLOCK_TAGS.has(tag);
+       if (boundary) push('\n', null);
+@@ -461,6 +474,9 @@ let movedPosted = false; // событие «тихий переезд» для
+ const stableSince = new Map(); // ключ полного блока → когда его текст впервые увиден неизменным
+ let anchorLostAt = 0; // когда примета отправленного сообщения пропала со страницы
+ let anchorLostPosted = false; // предупреждение о пропаже приметы уже отправлено
++let noblockPosted = false; // предупреждение «страница молчит без блоков» уже отправлено
++let truncatedPosted = false; // предупреждение «блок на странице оборван» уже отправлено
++let lastTail = null; // последний текстовый узел страницы: вокруг него прижимается прокрутка
+ 
+ // Примета отправленного сообщения, по которой его можно узнать на странице: первые
+ // несколько слов подряд (буквы и цифры сайт при показе не меняет, в отличие от разметки).
+@@ -515,6 +531,8 @@ function noteComposer() {
+       movedPosted = false;
+       anchorLostAt = 0;
+       anchorLostPosted = false;
++      noblockPosted = false;
++      truncatedPosted = false;
+     }
+     pendingBefore = null;
+     pendingKeys = null;
+@@ -557,6 +575,12 @@ function scan() {
+   scanTimer = 0;
+   noteComposer();
+   const page = collectText();
++  if (sentAt > 0 && !responseSent) {
++    // Ждём ответ: прижимаем страницу к низу, чтобы растущий ответ не уезжал за нижнюю
++    // границу, а ленивые сайты держали свежий текст в разметке.
++    lastTail = page.nodes[page.nodes.length - 1] || null;
++    pinBottom(lastTail);
++  }
+   if (!page.text.includes(PC_MARK)) {
+     lastPartial = '';
+     return;
+@@ -691,6 +715,26 @@ const MARKER_GRACE_MS = 12000;
+ // сообщить панели: сайт свернул или удалил наше сообщение (виртуальные списки
+ // длинных разговоров), и свежесть ответа больше не определить.
+ const ANCHOR_LOST_MS = 8000;
++// Сколько страница должна простоять без единой перемены, чтобы диагноз «оборванный
++// блок» считался диагнозом, а не паузой печати: живая генерация меняет страницу,
++// приговор выносится только действительно неподвижной.
++const DIAGNOSIS_STILL_MS = 12000;
++
++/** Решение «страница молчит без блоков»: ждём ответ (waiting), на странице нет ни одного
++ * «@@PC» (hasMark), тишина стоит дольше предельного размышления STALL_MS — столько живое
++ * размышление молчать не может, — и предупреждение ещё не отправлено. Чистая функция:
++ * проверяется юнит-тестами из собранного бандла (см. tests/unit/reply.test.mjs). */
++function noBlockDue(waiting, hasMark, stillMs, limitMs, posted) {
++  return waiting === true && !hasMark && stillMs >= limitMs && !posted;
++}
++
++/** Решение «блок на странице оборван»: ответа не ждём (разбор истории после перезагрузки
++ * или чтение разговора), «@@PC» на странице есть, но последний блок не закрыт, страница
++ * неподвижна дольше предела — живая печать страницу меняет, а закрытия в разметке не
++ * появится: сайт свернул или обрезал ответ. Чистая функция: проверяется юнит-тестами. */
++function truncationDue(waiting, hasMark, lastComplete, stillMs, limitMs, posted) {
++  return waiting === false && hasMark === true && lastComplete === false && stillMs >= limitMs && !posted;
++}
+ 
+ /** Позиция в сплошном (strip) тексте, ниже которой начинается свежий ответ ИИ: конец
+  * приметы последнего отправленного сообщения. Ответ всегда стоит на странице ниже нашего
+@@ -935,6 +979,40 @@ function scheduleEndCheck() {
+   }, 150);
+ }
+ 
++// ───────────── прокрутка при генерации ─────────────
++
++// Длинный ответ растёт вниз. На сайтах с ленивым показом в разметке живёт только то,
++// что попало в кадр: пока страница не долистана до низа, свежего текста на ней нет
++// вовсе, и приём ответа стоит — перезагрузка вкладки тут не помогает. Поэтому пока
++// ждём ответ, при каждом осмотре страницы прижимаем к низу прокручиваемые контейнеры
++// вокруг последнего текста и сам прокручиваемый документ: растущий ответ не уезжает
++// за нижнюю границу, а ленивые сайты держат свежий текст в разметке.
++
++/** Прокручиваемые предки узла: вертикальная прокрутка включена, содержимое не влезает,
++ * контейнер достаточно высок, чтобы быть списком сообщений, а не выпадающим меню. */
++function scrollableAncestors(node, out) {
++  let el = node && node.nodeType === 1 ? node : node && node.parentElement;
++  for (let depth = 0; el && depth < 24 && el !== document.body; depth += 1) {
++    let overflow = '';
++    try { overflow = getComputedStyle(el).overflowY; } catch { break; }
++    if (/(auto|scroll)/.test(overflow) && el.scrollHeight - el.clientHeight > 40 && el.clientHeight > 60) out.push(el);
++    el = el.parentElement;
++  }
++}
++
++/** Прижать прокручиваемые контейнеры к низу: последний текст страницы должен стоять
++ * в кадре. Только вертикаль: горизонтальную прокрутку страницы не трогаем. */
++function pinBottom(tail) {
++  const targets = [];
++  const scroller = document.scrollingElement;
++  if (scroller && scroller.scrollHeight - scroller.clientHeight > 40) targets.push(scroller);
++  if (tail && tail.isConnected) scrollableAncestors(tail, targets);
++  for (const el of targets) {
++    const bottom = el.scrollHeight - el.clientHeight;
++    if (el.scrollTop < bottom - 4) el.scrollTop = bottom;
++  }
++}
++
+ // ───────────── поручения панели ─────────────
+ 
+ const OPS = {
+@@ -1073,6 +1151,8 @@ const OPS = {
+     movedPosted = false;
+     anchorLostAt = 0;
+     anchorLostPosted = false;
++    noblockPosted = false;
++    truncatedPosted = false;
+     pendingBefore = null;
+     pendingKeys = null;
+     return { ok: true, armed: true };
+@@ -1297,7 +1377,8 @@ function onHostMessage(event) {
+ // от событий наблюдателя.
+ function heartbeat() {
+   heartbeatTimer = 0;
+-  const text = collectText().text;
++  const page = collectText();
++  const text = page.text;
+   if (text !== lastHeartbeatText) {
+     lastHeartbeatText = text;
+     onActivity();
+@@ -1308,9 +1389,45 @@ function heartbeat() {
+   } else {
+     scheduleScan();
+   }
++  // Диагностика и прокрутка на паузе, раз в две секунды. Ждём ответ: прижимаем
++  // страницу к низу; если тишина стоит дольше предельного размышления, а блоков
++  // на странице нет вообще — сообщаем панели: молча висящий обмен без объяснения
++  // пользователь лечит вслепую перезагрузками вкладки. Ответа не ждём: осматриваем
++  // оборванный блок (история после перезагрузки или чтение разговора).
++  const waiting = sentAt > 0 && !responseSent;
++  const stillMs = Date.now() - lastActivityAt;
++  if (waiting) {
++    lastTail = page.nodes[page.nodes.length - 1] || null;
++    pinBottom(lastTail);
++    if (noBlockDue(waiting, text.includes(PC_MARK), stillMs, STALL_MS, noblockPosted)) {
++      noblockPosted = true;
++      post({ t: 'noblock', href: location.href.slice(0, 300) });
++    }
++  } else {
++    checkTruncation(text, stillMs);
++  }
+   heartbeatTimer = setTimeout(heartbeat, 2000);
+ }
+ 
++/** Осмотр оборванного блока на паузе: последний блок начат и не закрыт, страница стоит
++ * на месте дольше предела — живая печать страницу меняет, значит закрытия в разметке не
++ * появится: сайт свернул или обрезал ответ. Пока блок не развернуть, принят он не будет. */
++function checkTruncation(text, stillMs) {
++  if (!text.includes(PC_MARK)) {
++    truncatedPosted = false;
++    return;
++  }
++  const blocks = scanBlocks(text);
++  const last = blocks[blocks.length - 1];
++  if (last && last.complete) {
++    truncatedPosted = false;
++    return;
++  }
++  if (!truncationDue(sentAt > 0, true, Boolean(last && !last.complete), stillMs, DIAGNOSIS_STILL_MS, truncatedPosted)) return;
++  truncatedPosted = true;
++  post({ t: 'truncated', partial: String((last && last.json) || '').slice(0, 200) });
++}
++
+ function start() {
+   webview.addEventListener('message', onHostMessage);
+   const observer = new MutationObserver((records) => {
+@@ -1334,6 +1451,17 @@ function start() {
+   post({ t: 'hello', url: location.href });
+   scheduleScan();
+   heartbeatTimer = setTimeout(heartbeat, 2000);
++  // Разовый прижим после открытия вкладки: сайт мог открыть разговор не с конца,
++  // а ленивые списки рендерят только кадр — без прокрутки хвост разговора (последние
++  // блоки) в разметку не попадает, и «история» после перезагрузки остаётся невидимой.
++  setTimeout(() => {
++    try {
++      const page = collectText();
++      pinBottom(page.nodes[page.nodes.length - 1] || null);
++    } catch {
++      // страница ещё собирается — прижим не обязателен
++    }
++  }, 1500);
+ }
+ 
+ // Нажат Enter или кнопка: возможно, сейчас уйдёт сообщение. Текст страницы запоминается
+diff --git a/web/agent/agent.src.js b/web/agent/agent.src.js
+index c763e33..94643e8 100644
+--- a/web/agent/agent.src.js
++++ b/web/agent/agent.src.js
+@@ -123,6 +123,19 @@ function collectText() {
+       }
+       if (child.nodeType !== 1) continue;
+       const tag = child.tagName.toUpperCase();
++      if (tag === 'IFRAME') {
++        // Рамка обычно чужая (реклама, виджет) и пропускается дальше как SKIP_TAGS; но
++        // часть сайтов показывает сам разговор внутри своей рамки того же происхождения:
++        // её текст собираем как свой. Чужая рамка contentDocument не отдаёт — пропускается.
++        let inner = null;
++        try { inner = child.contentDocument; } catch { inner = null; }
++        if (inner && inner.body) {
++          push('\n', null);
++          walk(inner.body);
++          push('\n', null);
++        }
++        continue;
++      }
+       if (SKIP_TAGS.has(tag) || child === composer || child.isContentEditable) continue;
+       const boundary = BLOCK_TAGS.has(tag);
+       if (boundary) push('\n', null);
+@@ -370,6 +383,9 @@ let movedPosted = false; // событие «тихий переезд» для
+ const stableSince = new Map(); // ключ полного блока → когда его текст впервые увиден неизменным
+ let anchorLostAt = 0; // когда примета отправленного сообщения пропала со страницы
+ let anchorLostPosted = false; // предупреждение о пропаже приметы уже отправлено
++let noblockPosted = false; // предупреждение «страница молчит без блоков» уже отправлено
++let truncatedPosted = false; // предупреждение «блок на странице оборван» уже отправлено
++let lastTail = null; // последний текстовый узел страницы: вокруг него прижимается прокрутка
+ 
+ // Примета отправленного сообщения, по которой его можно узнать на странице: первые
+ // несколько слов подряд (буквы и цифры сайт при показе не меняет, в отличие от разметки).
+@@ -424,6 +440,8 @@ function noteComposer() {
+       movedPosted = false;
+       anchorLostAt = 0;
+       anchorLostPosted = false;
++      noblockPosted = false;
++      truncatedPosted = false;
+     }
+     pendingBefore = null;
+     pendingKeys = null;
+@@ -466,6 +484,12 @@ function scan() {
+   scanTimer = 0;
+   noteComposer();
+   const page = collectText();
++  if (sentAt > 0 && !responseSent) {
++    // Ждём ответ: прижимаем страницу к низу, чтобы растущий ответ не уезжал за нижнюю
++    // границу, а ленивые сайты держали свежий текст в разметке.
++    lastTail = page.nodes[page.nodes.length - 1] || null;
++    pinBottom(lastTail);
++  }
+   if (!page.text.includes(PC_MARK)) {
+     lastPartial = '';
+     return;
+@@ -600,6 +624,26 @@ const MARKER_GRACE_MS = 12000;
+ // сообщить панели: сайт свернул или удалил наше сообщение (виртуальные списки
+ // длинных разговоров), и свежесть ответа больше не определить.
+ const ANCHOR_LOST_MS = 8000;
++// Сколько страница должна простоять без единой перемены, чтобы диагноз «оборванный
++// блок» считался диагнозом, а не паузой печати: живая генерация меняет страницу,
++// приговор выносится только действительно неподвижной.
++const DIAGNOSIS_STILL_MS = 12000;
++
++/** Решение «страница молчит без блоков»: ждём ответ (waiting), на странице нет ни одного
++ * «@@PC» (hasMark), тишина стоит дольше предельного размышления STALL_MS — столько живое
++ * размышление молчать не может, — и предупреждение ещё не отправлено. Чистая функция:
++ * проверяется юнит-тестами из собранного бандла (см. tests/unit/reply.test.mjs). */
++function noBlockDue(waiting, hasMark, stillMs, limitMs, posted) {
++  return waiting === true && !hasMark && stillMs >= limitMs && !posted;
++}
++
++/** Решение «блок на странице оборван»: ответа не ждём (разбор истории после перезагрузки
++ * или чтение разговора), «@@PC» на странице есть, но последний блок не закрыт, страница
++ * неподвижна дольше предела — живая печать страницу меняет, а закрытия в разметке не
++ * появится: сайт свернул или обрезал ответ. Чистая функция: проверяется юнит-тестами. */
++function truncationDue(waiting, hasMark, lastComplete, stillMs, limitMs, posted) {
++  return waiting === false && hasMark === true && lastComplete === false && stillMs >= limitMs && !posted;
++}
+ 
+ /** Позиция в сплошном (strip) тексте, ниже которой начинается свежий ответ ИИ: конец
+  * приметы последнего отправленного сообщения. Ответ всегда стоит на странице ниже нашего
+@@ -844,6 +888,40 @@ function scheduleEndCheck() {
+   }, 150);
+ }
+ 
++// ───────────── прокрутка при генерации ─────────────
++
++// Длинный ответ растёт вниз. На сайтах с ленивым показом в разметке живёт только то,
++// что попало в кадр: пока страница не долистана до низа, свежего текста на ней нет
++// вовсе, и приём ответа стоит — перезагрузка вкладки тут не помогает. Поэтому пока
++// ждём ответ, при каждом осмотре страницы прижимаем к низу прокручиваемые контейнеры
++// вокруг последнего текста и сам прокручиваемый документ: растущий ответ не уезжает
++// за нижнюю границу, а ленивые сайты держат свежий текст в разметке.
++
++/** Прокручиваемые предки узла: вертикальная прокрутка включена, содержимое не влезает,
++ * контейнер достаточно высок, чтобы быть списком сообщений, а не выпадающим меню. */
++function scrollableAncestors(node, out) {
++  let el = node && node.nodeType === 1 ? node : node && node.parentElement;
++  for (let depth = 0; el && depth < 24 && el !== document.body; depth += 1) {
++    let overflow = '';
++    try { overflow = getComputedStyle(el).overflowY; } catch { break; }
++    if (/(auto|scroll)/.test(overflow) && el.scrollHeight - el.clientHeight > 40 && el.clientHeight > 60) out.push(el);
++    el = el.parentElement;
++  }
++}
++
++/** Прижать прокручиваемые контейнеры к низу: последний текст страницы должен стоять
++ * в кадре. Только вертикаль: горизонтальную прокрутку страницы не трогаем. */
++function pinBottom(tail) {
++  const targets = [];
++  const scroller = document.scrollingElement;
++  if (scroller && scroller.scrollHeight - scroller.clientHeight > 40) targets.push(scroller);
++  if (tail && tail.isConnected) scrollableAncestors(tail, targets);
++  for (const el of targets) {
++    const bottom = el.scrollHeight - el.clientHeight;
++    if (el.scrollTop < bottom - 4) el.scrollTop = bottom;
++  }
++}
++
+ // ───────────── поручения панели ─────────────
+ 
+ const OPS = {
+@@ -982,6 +1060,8 @@ const OPS = {
+     movedPosted = false;
+     anchorLostAt = 0;
+     anchorLostPosted = false;
++    noblockPosted = false;
++    truncatedPosted = false;
+     pendingBefore = null;
+     pendingKeys = null;
+     return { ok: true, armed: true };
+@@ -1206,7 +1286,8 @@ function onHostMessage(event) {
+ // от событий наблюдателя.
+ function heartbeat() {
+   heartbeatTimer = 0;
+-  const text = collectText().text;
++  const page = collectText();
++  const text = page.text;
+   if (text !== lastHeartbeatText) {
+     lastHeartbeatText = text;
+     onActivity();
+@@ -1217,9 +1298,45 @@ function heartbeat() {
+   } else {
+     scheduleScan();
+   }
++  // Диагностика и прокрутка на паузе, раз в две секунды. Ждём ответ: прижимаем
++  // страницу к низу; если тишина стоит дольше предельного размышления, а блоков
++  // на странице нет вообще — сообщаем панели: молча висящий обмен без объяснения
++  // пользователь лечит вслепую перезагрузками вкладки. Ответа не ждём: осматриваем
++  // оборванный блок (история после перезагрузки или чтение разговора).
++  const waiting = sentAt > 0 && !responseSent;
++  const stillMs = Date.now() - lastActivityAt;
++  if (waiting) {
++    lastTail = page.nodes[page.nodes.length - 1] || null;
++    pinBottom(lastTail);
++    if (noBlockDue(waiting, text.includes(PC_MARK), stillMs, STALL_MS, noblockPosted)) {
++      noblockPosted = true;
++      post({ t: 'noblock', href: location.href.slice(0, 300) });
++    }
++  } else {
++    checkTruncation(text, stillMs);
++  }
+   heartbeatTimer = setTimeout(heartbeat, 2000);
+ }
+ 
++/** Осмотр оборванного блока на паузе: последний блок начат и не закрыт, страница стоит
++ * на месте дольше предела — живая печать страницу меняет, значит закрытия в разметке не
++ * появится: сайт свернул или обрезал ответ. Пока блок не развернуть, принят он не будет. */
++function checkTruncation(text, stillMs) {
++  if (!text.includes(PC_MARK)) {
++    truncatedPosted = false;
++    return;
++  }
++  const blocks = scanBlocks(text);
++  const last = blocks[blocks.length - 1];
++  if (last && last.complete) {
++    truncatedPosted = false;
++    return;
++  }
++  if (!truncationDue(sentAt > 0, true, Boolean(last && !last.complete), stillMs, DIAGNOSIS_STILL_MS, truncatedPosted)) return;
++  truncatedPosted = true;
++  post({ t: 'truncated', partial: String((last && last.json) || '').slice(0, 200) });
++}
++
+ function start() {
+   webview.addEventListener('message', onHostMessage);
+   const observer = new MutationObserver((records) => {
+@@ -1243,6 +1360,17 @@ function start() {
+   post({ t: 'hello', url: location.href });
+   scheduleScan();
+   heartbeatTimer = setTimeout(heartbeat, 2000);
++  // Разовый прижим после открытия вкладки: сайт мог открыть разговор не с конца,
++  // а ленивые списки рендерят только кадр — без прокрутки хвост разговора (последние
++  // блоки) в разметку не попадает, и «история» после перезагрузки остаётся невидимой.
++  setTimeout(() => {
++    try {
++      const page = collectText();
++      pinBottom(page.nodes[page.nodes.length - 1] || null);
++    } catch {
++      // страница ещё собирается — прижим не обязателен
++    }
++  }, 1500);
+ }
+ 
+ // Нажат Enter или кнопка: возможно, сейчас уйдёт сообщение. Текст страницы запоминается
+diff --git a/web/shared/engine.js b/web/shared/engine.js
+index 385e6af..6a1e23b 100644
+--- a/web/shared/engine.js
++++ b/web/shared/engine.js
+@@ -286,6 +286,23 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
+         notice('warn', 'Примета последнего отправленного сообщения пропала со страницы (сайт свернул или убрал его). Автоприём ответа может не сработать: если ответ ИИ долго не появляется — обновите вкладку чата и нажмите «Продолжить».');
+         emit();
+         break;
++      case 'noblock':
++        // Ждём ответ, а на странице нет ни одного «@@PC», и тишина стоит дольше
++        // предельного размышления: показывать ответу неоткуда — сайт его не
++        // отображает (обрезал, свернул или не долистал хвост разговора). Молчащий
++        // обмен без объяснения пользователь лечит вслепую перезагрузками вкладки.
++        journal('ответ не найден: на странице нет ни одного блока @@PC — сайт не показывает ответ ИИ');
++        notice('warn', 'Страница чата молчит, и блоков «@@PC» на ней нет. Похоже, сайт не показывает ответ ИИ: обрезал или свернул его, либо хвост разговора не долистан. Прокрутите вкладку чата вниз, разверните ответ кнопкой «Показать ещё» (если есть) или обновите вкладку.');
++        emit();
++        break;
++      case 'truncated':
++        // Последний блок начат и не закрыт, страница неподвижна: живая печать страницу
++        // меняет, значит закрытия в разметке не появится — ответ обрезан или свёрнут
++        // сайтом. Такой блок принят не будет, пока его не развернуть целиком.
++        journal('последний блок @@PC на странице оборван: закрывающей скобки в разметке нет');
++        notice('warn', 'Блок «@@PC» на странице без закрытия: похоже, сайт обрезал или свернул ответ ИИ (кнопка «Показать ещё» и т. п.). Разверните ответ целиком или обновите вкладку чата — иначе блок принят не будет.');
++        emit();
++        break;
+       case 'response':
+         if (responseResolve && typeof message.text === 'string') {
+           const resolve = responseResolve;

@@ -331,6 +331,37 @@ test('пропажа приметы отправленного сообщени�
   }
 });
 
+test('молчание без блоков (noblock) — объяснение, а не тишина', async () => {
+  const t = await createRig({ mode: 'auto' });
+  try {
+    t.chat.hello();
+    t.chat.userSends();
+    t.chat.emit({ t: 'noblock', href: 'https://chat.test/гигачат' });
+    await settle();
+    assert.ok(t.engine.state.journal.some((line) => line.includes('нет ни одного блока @@PC')), 'запись в журнале');
+    assert.ok(t.engine.state.notices.some((n) => n.kind === 'warn' && n.text.includes('блоков «@@PC» на ней нет')), 'предупреждение с выходом показано');
+    // Диагностика не останавливает автоматику: обмен продолжается, если ответ появится.
+    assert.equal(t.engine.state.hold, false);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('оборванный блок на странице (truncated) — подсказка развернуть ответ', async () => {
+  const t = await createRig({ mode: 'auto' });
+  try {
+    t.chat.hello();
+    t.chat.emit({ t: 'truncated', partial: '@@PC {"id":"9","steps":[["fs.write","x.txt"' });
+    await settle();
+    assert.ok(t.engine.state.journal.some((line) => line.includes('оборван')), 'запись в журнале');
+    assert.ok(t.engine.state.notices.some((n) => n.kind === 'warn' && n.text.includes('без закрытия')), 'подсказка показана');
+    // Обрывок не создаёт карточку блока: это сообщение о состоянии страницы.
+    assert.equal(t.engine.state.entries.length, 0);
+  } finally {
+    t.cleanup();
+  }
+});
+
 test('блок без маркера конца (grace) выполняется сам и пишется в журнал', async () => {
   const t = await createRig({ mode: 'auto' });
   try {

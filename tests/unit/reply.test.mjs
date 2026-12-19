@@ -34,11 +34,11 @@ function extractFn(name) {
   return source;
 }
 
-const names = ['hashText', 'blockKey', 'lastMarkerLine', 'scanReply', 'hasOpenReply', 'markerGate'];
+const names = ['hashText', 'blockKey', 'lastMarkerLine', 'scanReply', 'hasOpenReply', 'markerGate', 'noBlockDue', 'truncationDue'];
 const fn = new Function(
   `${names.map(extractFn).join('\n')}; return { ${names.join(', ')} };`,
 )();
-const { scanReply, blockKey, hasOpenReply, markerGate } = fn;
+const { scanReply, blockKey, hasOpenReply, markerGate, noBlockDue, truncationDue } = fn;
 
 const promptFull = [
   'ChatHands ведёт между тобой и второй моделью последовательный диалог. Это обычное сообщение, не команда для компьютера.',
@@ -110,4 +110,21 @@ test('гейт маркера: без маркера блок держится, 
   assert.deepEqual(markerGate(false, true, 1000, 13000, 12000), { deliver: true, grace: true }, 'простоял срок — отдаётся без маркера');
   assert.deepEqual(markerGate(false, true, 0, 12000, 12000), { deliver: true, grace: true }, 'ровно срок — уже отдаётся');
   assert.deepEqual(markerGate(false, false, 0, 13000, 12000), { deliver: false, grace: false }, 'не вооружено — гейт не работает (без ожидания sealed и так true)');
+});
+
+test('noBlockDue: молчание без блоков признаётся только у ждущего, неподвижного дольше предела и ещё не предупреждённого', () => {
+  assert.equal(noBlockDue(true, false, 90000, 90000, false), true);
+  assert.equal(noBlockDue(true, false, 89000, 90000, false), false, 'тишина ещё в пределах размышления');
+  assert.equal(noBlockDue(true, true, 90000, 90000, false), false, 'блоки на странице есть — дело не в показе');
+  assert.equal(noBlockDue(false, false, 90000, 90000, false), false, 'ответа не ждём');
+  assert.equal(noBlockDue(true, false, 90000, 90000, true), false, 'уже предупреждено — не повторяем');
+});
+
+test('truncationDue: оборванный блок признаётся у не ждущего, с отметкой, без закрытия и после срока', () => {
+  assert.equal(truncationDue(false, true, false, 12000, 12000, false), true);
+  assert.equal(truncationDue(false, true, false, 11000, 12000, false), false, 'страница живая — модель может печатать');
+  assert.equal(truncationDue(false, true, true, 12000, 12000, false), false, 'последний блок закрыт — обрыва нет');
+  assert.equal(truncationDue(true, true, false, 12000, 12000, false), false, 'ждём ответ: обрыв покажет плашка тишины, не это');
+  assert.equal(truncationDue(false, false, false, 12000, 12000, false), false, 'блоков на странице нет');
+  assert.equal(truncationDue(false, true, false, 12000, 12000, true), false, 'уже предупреждено — не повторяем');
 });

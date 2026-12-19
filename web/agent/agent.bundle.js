@@ -214,6 +214,19 @@ function collectText() {
       }
       if (child.nodeType !== 1) continue;
       const tag = child.tagName.toUpperCase();
+      if (tag === 'IFRAME') {
+        // Рамка обычно чужая (реклама, виджет) и пропускается дальше как SKIP_TAGS; но
+        // часть сайтов показывает сам разговор внутри своей рамки того же происхождения:
+        // её текст собираем как свой. Чужая рамка contentDocument не отдаёт — пропускается.
+        let inner = null;
+        try { inner = child.contentDocument; } catch { inner = null; }
+        if (inner && inner.body) {
+          push('\n', null);
+          walk(inner.body);
+          push('\n', null);
+        }
+        continue;
+      }
       if (SKIP_TAGS.has(tag) || child === composer || child.isContentEditable) continue;
       const boundary = BLOCK_TAGS.has(tag);
       if (boundary) push('\n', null);
@@ -461,6 +474,9 @@ let movedPosted = false; // событие «тихий переезд» для 
 const stableSince = new Map(); // ключ полного блока → когда его текст впервые увиден неизменным
 let anchorLostAt = 0; // когда примета отправленного сообщения пропала со страницы
 let anchorLostPosted = false; // предупреждение о пропаже приметы уже отправлено
+let noblockPosted = false; // предупреждение «страница молчит без блоков» уже отправлено
+let truncatedPosted = false; // предупреждение «блок на странице оборван» уже отправлено
+let lastTail = null; // последний текстовый узел страницы: вокруг него прижимается прокрутка
 
 // Примета отправленного сообщения, по которой его можно узнать на странице: первые
 // несколько слов подряд (буквы и цифры сайт при показе не меняет, в отличие от разметки).
@@ -515,6 +531,8 @@ function noteComposer() {
       movedPosted = false;
       anchorLostAt = 0;
       anchorLostPosted = false;
+      noblockPosted = false;
+      truncatedPosted = false;
     }
     pendingBefore = null;
     pendingKeys = null;
@@ -557,6 +575,12 @@ function scan() {
   scanTimer = 0;
   noteComposer();
   const page = collectText();
+  if (sentAt > 0 && !responseSent) {
+    // Ждём ответ: прижимаем страницу к низу, чтобы растущий ответ не уезжал за нижнюю
+    // границу, а ленивые сайты держали свежий текст в разметке.
+    lastTail = page.nodes[page.nodes.length - 1] || null;
+    pinBottom(lastTail);
+  }
   if (!page.text.includes(PC_MARK)) {
     lastPartial = '';
     return;
@@ -691,6 +715,26 @@ const MARKER_GRACE_MS = 12000;
 // сообщить панели: сайт свернул или удалил наше сообщение (виртуальные списки
 // длинных разговоров), и свежесть ответа больше не определить.
 const ANCHOR_LOST_MS = 8000;
+// Сколько страница должна простоять без единой перемены, чтобы диагноз «оборванный
+// блок» считался диагнозом, а не паузой печати: живая генерация меняет страницу,
+// приговор выносится только действительно неподвижной.
+const DIAGNOSIS_STILL_MS = 12000;
+
+/** Решение «страница молчит без блоков»: ждём ответ (waiting), на странице нет ни одного
+ * «@@PC» (hasMark), тишина стоит дольше предельного размышления STALL_MS — столько живое
+ * размышление молчать не может, — и предупреждение ещё не отправлено. Чистая функция:
+ * проверяется юнит-тестами из собранного бандла (см. tests/unit/reply.test.mjs). */
+function noBlockDue(waiting, hasMark, stillMs, limitMs, posted) {
+  return waiting === true && !hasMark && stillMs >= limitMs && !posted;
+}
+
+/** Решение «блок на странице оборван»: ответа не ждём (разбор истории после перезагрузки
+ * или чтение разговора), «@@PC» на странице есть, но последний блок не закрыт, страница
+ * неподвижна дольше предела — живая печать страницу меняет, а закрытия в разметке не
+ * появится: сайт свернул или обрезал ответ. Чистая функция: проверяется юнит-тестами. */
+function truncationDue(waiting, hasMark, lastComplete, stillMs, limitMs, posted) {
+  return waiting === false && hasMark === true && lastComplete === false && stillMs >= limitMs && !posted;
+}
 
 /** Позиция в сплошном (strip) тексте, ниже которой начинается свежий ответ ИИ: конец
  * приметы последнего отправленного сообщения. Ответ всегда стоит на странице ниже нашего
@@ -935,6 +979,40 @@ function scheduleEndCheck() {
   }, 150);
 }
 
+// ───────────── прокрутка при генерации ─────────────
+
+// Длинный ответ растёт вниз. На сайтах с ленивым показом в разметке живёт только то,
+// что попало в кадр: пока страница не долистана до низа, свежего текста на ней нет
+// вовсе, и приём ответа стоит — перезагрузка вкладки тут не помогает. Поэтому пока
+// ждём ответ, при каждом осмотре страницы прижимаем к низу прокручиваемые контейнеры
+// вокруг последнего текста и сам прокручиваемый документ: растущий ответ не уезжает
+// за нижнюю границу, а ленивые сайты держат свежий текст в разметке.
+
+/** Прокручиваемые предки узла: вертикальная прокрутка включена, содержимое не влезает,
+ * контейнер достаточно высок, чтобы быть списком сообщений, а не выпадающим меню. */
+function scrollableAncestors(node, out) {
+  let el = node && node.nodeType === 1 ? node : node && node.parentElement;
+  for (let depth = 0; el && depth < 24 && el !== document.body; depth += 1) {
+    let overflow = '';
+    try { overflow = getComputedStyle(el).overflowY; } catch { break; }
+    if (/(auto|scroll)/.test(overflow) && el.scrollHeight - el.clientHeight > 40 && el.clientHeight > 60) out.push(el);
+    el = el.parentElement;
+  }
+}
+
+/** Прижать прокручиваемые контейнеры к низу: последний текст страницы должен стоять
+ * в кадре. Только вертикаль: горизонтальную прокрутку страницы не трогаем. */
+function pinBottom(tail) {
+  const targets = [];
+  const scroller = document.scrollingElement;
+  if (scroller && scroller.scrollHeight - scroller.clientHeight > 40) targets.push(scroller);
+  if (tail && tail.isConnected) scrollableAncestors(tail, targets);
+  for (const el of targets) {
+    const bottom = el.scrollHeight - el.clientHeight;
+    if (el.scrollTop < bottom - 4) el.scrollTop = bottom;
+  }
+}
+
 // ───────────── поручения панели ─────────────
 
 const OPS = {
@@ -1073,6 +1151,8 @@ const OPS = {
     movedPosted = false;
     anchorLostAt = 0;
     anchorLostPosted = false;
+    noblockPosted = false;
+    truncatedPosted = false;
     pendingBefore = null;
     pendingKeys = null;
     return { ok: true, armed: true };
@@ -1297,7 +1377,8 @@ function onHostMessage(event) {
 // от событий наблюдателя.
 function heartbeat() {
   heartbeatTimer = 0;
-  const text = collectText().text;
+  const page = collectText();
+  const text = page.text;
   if (text !== lastHeartbeatText) {
     lastHeartbeatText = text;
     onActivity();
@@ -1308,7 +1389,43 @@ function heartbeat() {
   } else {
     scheduleScan();
   }
+  // Диагностика и прокрутка на паузе, раз в две секунды. Ждём ответ: прижимаем
+  // страницу к низу; если тишина стоит дольше предельного размышления, а блоков
+  // на странице нет вообще — сообщаем панели: молча висящий обмен без объяснения
+  // пользователь лечит вслепую перезагрузками вкладки. Ответа не ждём: осматриваем
+  // оборванный блок (история после перезагрузки или чтение разговора).
+  const waiting = sentAt > 0 && !responseSent;
+  const stillMs = Date.now() - lastActivityAt;
+  if (waiting) {
+    lastTail = page.nodes[page.nodes.length - 1] || null;
+    pinBottom(lastTail);
+    if (noBlockDue(waiting, text.includes(PC_MARK), stillMs, STALL_MS, noblockPosted)) {
+      noblockPosted = true;
+      post({ t: 'noblock', href: location.href.slice(0, 300) });
+    }
+  } else {
+    checkTruncation(text, stillMs);
+  }
   heartbeatTimer = setTimeout(heartbeat, 2000);
+}
+
+/** Осмотр оборванного блока на паузе: последний блок начат и не закрыт, страница стоит
+ * на месте дольше предела — живая печать страницу меняет, значит закрытия в разметке не
+ * появится: сайт свернул или обрезал ответ. Пока блок не развернуть, принят он не будет. */
+function checkTruncation(text, stillMs) {
+  if (!text.includes(PC_MARK)) {
+    truncatedPosted = false;
+    return;
+  }
+  const blocks = scanBlocks(text);
+  const last = blocks[blocks.length - 1];
+  if (last && last.complete) {
+    truncatedPosted = false;
+    return;
+  }
+  if (!truncationDue(sentAt > 0, true, Boolean(last && !last.complete), stillMs, DIAGNOSIS_STILL_MS, truncatedPosted)) return;
+  truncatedPosted = true;
+  post({ t: 'truncated', partial: String((last && last.json) || '').slice(0, 200) });
 }
 
 function start() {
@@ -1334,6 +1451,17 @@ function start() {
   post({ t: 'hello', url: location.href });
   scheduleScan();
   heartbeatTimer = setTimeout(heartbeat, 2000);
+  // Разовый прижим после открытия вкладки: сайт мог открыть разговор не с конца,
+  // а ленивые списки рендерят только кадр — без прокрутки хвост разговора (последние
+  // блоки) в разметку не попадает, и «история» после перезагрузки остаётся невидимой.
+  setTimeout(() => {
+    try {
+      const page = collectText();
+      pinBottom(page.nodes[page.nodes.length - 1] || null);
+    } catch {
+      // страница ещё собирается — прижим не обязателен
+    }
+  }, 1500);
 }
 
 // Нажат Enter или кнопка: возможно, сейчас уйдёт сообщение. Текст страницы запоминается
