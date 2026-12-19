@@ -1,0 +1,149 @@
+diff --git a/PATCHES.md b/PATCHES.md
+index bfe6b9a..d9930ea 100644
+--- a/PATCHES.md
++++ b/PATCHES.md
+@@ -2070,3 +2070,25 @@ host.log; ошибка пересоздания показывается окн
+ 
+ **Версия.** 0.2.70 (package.json, src/core.ahk, tests/fake-host.mjs,
+ tests/vectors/host-contract.tsv, README.md, docs/TZ.md).
++
++---
++
++## Раунд 48 — README: распаковка разбитого архива сред в папке bin
++
++**Задача.** Папка `bin` с тремя переносными средами (ahk, node, python) в репозиторий на
++GitHub не попадает — весит много. Владелец упаковал её разбитым архивом (`bin.7z.001` и
++далее) и положил части в папку `bin` репозитория, а README по-прежнему начинал раздел
++«Запуск» с ручного скачивания экзешника AutoHotkey — о новом архиве инструкция не знала.
++
++**Как сделано (`README.md`).** Раздел «Запуск» теперь начинается с распаковки: в 7-Zip
++(или другом распаковщике, понимающем 7z) открывается первая часть `bin.7z.001`, распаковка —
++в папку `bin`, так чтобы внутри появились `bin\ahk`, `bin\node`, `bin\python`; отдельно
++отмечено, что все части должны лежать в одной папке, что лишнюю вложенную папку `bin` надо
++развернуть на уровень выше и что после распаковки части архива можно удалить. Ручная кладка
++экзешника AutoHotkey из zip-архива и установка AHK установщиком оставлены как альтернатива
++для тех, кому встроенные Node.js и Python не нужны. В разделе «Что нужно» строка
++«Установки нет» ссылается на архив в `bin`, строки таблицы про AutoHotkey, Node.js и Python
++переформулированы под распаковку. Код программы и сценарии тестов не менялись.
++
++**Версия.** 0.2.71 (package.json, src/core.ahk, tests/fake-host.mjs,
++tests/vectors/host-contract.tsv, README.md, docs/TZ.md).
+diff --git a/README.md b/README.md
+index 5ffafef..40293bc 100644
+--- a/README.md
++++ b/README.md
+@@ -12,7 +12,7 @@ Windows и сам отправляет результат обратно в ча
+ > исходный код. Для человека порядок тот же: сначала «Как это устроено» и «Что это даёт»,
+ > затем установка и практика, в конце — проверка и разработка.
+ 
+-Версия 0.2.70. Логика покрыта автотестами (160 модульных сценария и 32 сценария в
++Версия 0.2.71. Логика покрыта автотестами (160 модульных сценария и 32 сценария в
+ настоящем браузере проходят), окно с
+ настоящим WebView2 проверено в работе. Полное описание требований — в
+ [docs/TZ.md](docs/TZ.md); о том, что проверено и что нет, — в разделе
+@@ -59,22 +59,32 @@ Windows и сам отправляет результат обратно в ча
+ | Что | Зачем |
+ | --- | --- |
+ | Windows 10 или 11 | — |
+-| AutoHotkey v2 | на нём написана программа; переносной экзешник из архива AutoHotkey v2 кладётся в папку `bin\ahk` рядом с `ChatHands.cmd` (имя — `AutoHotkey64.exe` или 32-разрядный `AutoHotkey32.exe`), либо установленный в систему — для запуска двойным щелчком по `ChatHands.ahk` |
++| AutoHotkey v2 | на нём написана программа; переносной экзешник (`AutoHotkey64.exe` или 32-разрядный `AutoHotkey32.exe`) появляется в `bin\ahk` после распаковки архива из папки `bin` (см. «Запуск»), либо ставится в систему обычным установщиком — тогда запуск двойным щелчком по `ChatHands.ahk` |
+ | Microsoft Edge WebView2 Runtime 120+ | встроенный браузер; в Windows 11 и обновлённой Windows 10 уже есть |
+-| Node.js 22+ и Python 3.12 | встроены в `bin\node` и `bin\python` (переносные, без установки); доступны в командах `run` и для автотестов |
++| Node.js 22+ и Python 3.12 | встроены в `bin\node` и `bin\python` (переносные, без установки; распаковываются из архива в `bin` — см. «Запуск»); доступны в командах `run` и для автотестов |
+ 
+-Права администратора не нужны. Установки нет: распакуйте архив в любую папку.
++Права администратора не нужны. Установки нет: распакуйте репозиторий в любую папку, а
++переносные среды — из разбитого архива в папке `bin` (см. «Запуск»).
+ 
+ ## Запуск
+ 
+-1. Положите экзешник из архива [AutoHotkey v2](https://www.autohotkey.com/) (zip) в папку
+-   `bin\ahk` рядом с `ChatHands.cmd`: 64-разрядный `AutoHotkey64.exe` или 32-разрядный
+-   `AutoHotkey32.exe` — батник найдёт его там. Права администратора не нужны.
+-   Вместо этого можно установить AutoHotkey v2 обычным установщиком (в нём достаточно
+-   варианта «только для меня») и запускать программу двойным щелчком по `ChatHands.ahk`.
++1. Распакуйте переносные среды из разбитого архива в папке `bin`. Среды весят много,
++   поэтому в репозитории папка `bin` содержит не сами среды, а разбитый архив: части
++   `bin.7z.001`, `bin.7z.002` и далее. Откройте в 7-Zip (или другом распаковщике,
++   понимающем формат 7z) первую часть — `bin.7z.001` — и распакуйте её в папку `bin` так,
++   чтобы внутри появились три переносные среды: `bin\ahk`, `bin\node` и `bin\python`.
++   Все части должны лежать в одной папке, иначе распаковка прервётся; если распаковщик
++   вложил среды ещё в одну папку `bin`, перенесите содержимое на уровень выше. Права
++   администратора не нужны. После распаковки части архива можно удалить.
++   Распаковывать весь архив не обязательно: если встроенные Node.js и Python не нужны,
++   достаточно положить экзешник из архива [AutoHotkey v2](https://www.autohotkey.com/) (zip)
++   в папку `bin\ahk` рядом с `ChatHands.cmd` — 64-разрядный `AutoHotkey64.exe` или
++   32-разрядный `AutoHotkey32.exe`, батник найдёт его там. Вместо этого можно установить
++   AutoHotkey v2 обычным установщиком (в нём достаточно варианта «только для меня») и
++   запускать программу двойным щелчком по `ChatHands.ahk`.
+ 2. Запустите `ChatHands.cmd` (или дважды щёлкните `ChatHands.ahk`). Батник, не найдя
+-   `bin\ahk\AutoHotkey64.exe` или `AutoHotkey32.exe`, скажет об ошибке — тогда проверьте
+-   путь к экзешнику.
++   `bin\ahk\AutoHotkey64.exe` или `AutoHotkey32.exe`, скажет об ошибке — тогда проверьте,
++   что архив распакован и путь к экзешнику верный.
+ 3. Если что-то не так, выполните `ChatHands.cmd /check` — программа проверит установку и
+    скажет, чего не хватает.
+ 
+diff --git a/docs/TZ.md b/docs/TZ.md
+index e0ea6bb..a7a3a77 100644
+--- a/docs/TZ.md
++++ b/docs/TZ.md
+@@ -1,6 +1,6 @@
+ # ChatHands — техническое задание
+ 
+-Версия документа соответствует ChatHands 0.2.70. Документ описывает, что инструмент должен
++Версия документа соответствует ChatHands 0.2.71. Документ описывает, что инструмент должен
+ делать и каким правилам подчиняться. Состояние реализации и проверки каждого раздела — в
+ [разделе 11](#11-проверка-и-приёмка) и в `README.md`.
+ 
+diff --git a/package.json b/package.json
+index 869e7eb..147c7aa 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "chathands",
+-  "version": "0.2.70",
++  "version": "0.2.71",
+   "private": true,
+   "description": "ChatHands — «руки» для ИИ в обычном веб-чате: окно на AutoHotkey v2 и WebView2 выполняет команды ИИ в выбранной папке Windows",
+   "type": "module",
+diff --git a/src/core.ahk b/src/core.ahk
+index 7ab1faf..53a733e 100644
+--- a/src/core.ahk
++++ b/src/core.ahk
+@@ -315,7 +315,7 @@ class HandsText {
+ 
+ ; ───────────────────────── ядро ─────────────────────────
+ class HandsCore {
+-    static Version := '0.2.70'
++    static Version := '0.2.71'
+ 
+     ; Типы файлов, которые команда open открывает без включённого запуска программ.
+     static SafeOpenTypes := HandsCore.MakeSet('txt md log csv tsv json xml yaml yml ini pdf png jpg jpeg gif bmp webp docx xlsx pptx rtf odt ods odp html htm')
+diff --git a/tests/fake-host.mjs b/tests/fake-host.mjs
+index 0ae1ce7..01183fb 100644
+--- a/tests/fake-host.mjs
++++ b/tests/fake-host.mjs
+@@ -213,7 +213,7 @@ export function createFakeHost(options = {}) {
+   }
+ 
+   const core = {
+-    hello: () => ['0.2.70', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
++    hello: () => ['0.2.71', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
+     'ws.choose'() {
+       if (!state.pick) throw new HandsError('cancelled', 'папка не выбрана');
+       if (!/^[a-z]:\\[^\\]/i.test(state.pick) || /^[a-z]:\\(windows|program files|users)(\\|$)/i.test(state.pick)) throw new HandsError('bad_root', 'системная папка рабочей папкой быть не может');
+diff --git a/tests/vectors/host-contract.tsv b/tests/vectors/host-contract.tsv
+index 3523b85..e91f93e 100644
+--- a/tests/vectors/host-contract.tsv
++++ b/tests/vectors/host-contract.tsv
+@@ -90,7 +90,7 @@ store.append	settings	x	=>	err	bad_args
+ store.set	journal	x	=>	err	bad_args
+ 
+ # запуск программ: выключен, пока пользователь не включит его в окне Windows
+-hello	=>	ok	0.2.70	*	*	*	deny	*	0	*	0
++hello	=>	ok	0.2.71	*	*	*	deny	*	0	*	0
+ cfg.runPolicy	=>	ok	deny	0
+ proc.run	echo 1	=>	err	run_disabled
+ fs.write	tool.exe	MZ	=>	ok	2	0	utf-8

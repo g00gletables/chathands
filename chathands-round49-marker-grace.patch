@@ -1,0 +1,503 @@
+diff --git a/PATCHES.md b/PATCHES.md
+index d9930ea..6f3b4b3 100644
+--- a/PATCHES.md
++++ b/PATCHES.md
+@@ -2092,3 +2092,41 @@ GitHub не попадает — весит много. Владелец упа
+ 
+ **Версия.** 0.2.71 (package.json, src/core.ahk, tests/fake-host.mjs,
+ tests/vectors/host-contract.tsv, README.md, docs/TZ.md).
++
++---
++
++## Раунд 49 — приём ответа без забытого маркера: выход из «молчащего» обмена
++
++**Задача (полевые проверки Алисы и Gemini).** После 15–20 сообщений в разговоре инструмент
++переставал принимать новые блоки команд: панель молчала, спасала только перезагрузка вкладки
++чата — и то до следующего шага. На LMarena такого не было: разница — в договоре о маркере
++конца. Модель завершает каждый ответ строкой `@@END(код)`, и пока своего маркера на странице
++нет, полные блоки не отдаются (защита от «кусочков печати»). Чем длиннее разговор, тем чаще
++модель «забывает» договор — ответ написан целиком, а маркера нет. Спасение по 90-секундной
++неподвижности страницы не срабатывало: живые страницы Алисы и Gemini постоянно меняются
++(приметы генерации, анимации, часы), так что обмен стоял закрытым до перезагрузки вкладки,
++а перезагрузка снимала ожидание и отдавала последний блок как историю.
++
++**Как сделано (`web/agent/agent.src.js`, `web/shared/engine.js`).** У гейта маркера появился
++второй выход — устойчивость: полный блок, чей текст простоял на странице без изменений
++12 секунд (`MARKER_GRACE_MS`), отдаётся панели и без маркера. Во время живой печати текст
++блока постоянно меняется, и отсчёт каждый раз начинается заново, поэтому обычный ответ
++маркер обгонять не может — задержка срабатывает только на нарушенный договор. Такой блок
++помечается флагом `grace`, панель пишет в журнал «блок N: принят без маркера конца» —
++массовый отказ модели от договора виден сразу. Решение гейта вынесено в чистую функцию
++`markerGate` и покрыто юнит-тестами из собранного бандла (как scanReply и hasOpenReply).
++Вторая часть — диагностика пропавшей приметы: если сайт свернул или удалил само отправленное
++сообщение (виртуальные списки длинных разговоров), страница до 8 секунд (`ANCHOR_LOST_MS`)
++убеждается в пропаже и сообщает панели (`anchorlost`), панель показывает предупреждение
++с выходом (обновить вкладку чата, «Продолжить») — раньше это было молчаливым тупиком: без
++приметы блоки приходят как история и сами не выполняются.
++
++**Тесты.** Новые сценарии: гейт маркера (маркер найден — сразу; без маркера — держится до
++срока, потом grace; не вооружено — не работает), grace-блок выполняется сам и пишется в
++журнал, `anchorlost` даёт предупреждение и запись в журнале, не вставляя предохранитель.
++Всего 164 модульных сценария. Бандл агента пересобран (`npm run build`), статическая
++проверка проходит. Швы страницы (`scan`, таймеры, наблюдатель) в Node не эмулируются —
++накрываются браузерными тестами, которые остаются отложенными до появления Chromium.
++
++**Версия.** 0.2.72 (package.json, src/core.ahk, tests/fake-host.mjs,
++tests/vectors/host-contract.tsv, README.md, docs/TZ.md).
+diff --git a/README.md b/README.md
+index 40293bc..1609947 100644
+--- a/README.md
++++ b/README.md
+@@ -12,7 +12,7 @@ Windows и сам отправляет результат обратно в ча
+ > исходный код. Для человека порядок тот же: сначала «Как это устроено» и «Что это даёт»,
+ > затем установка и практика, в конце — проверка и разработка.
+ 
+-Версия 0.2.71. Логика покрыта автотестами (160 модульных сценария и 32 сценария в
++Версия 0.2.72. Логика покрыта автотестами (164 модульных сценария и 32 сценария в
+ настоящем браузере проходят), окно с
+ настоящим WebView2 проверено в работе. Полное описание требований — в
+ [docs/TZ.md](docs/TZ.md); о том, что проверено и что нет, — в разделе
+@@ -260,7 +260,12 @@ JSON внутри блока кода, шаги выполняются по по
+ И сами блоки обрабатываются только после конца ответа: пока своего маркера на странице нет,
+ найденные блоки ждут закрытия — сайт при печати перерисовывает текст, промежуточные куски
+ выглядят как закрытый, но недописанный блок, и раньше на каждый кусок выскакивала карточка
+-«неверный блок». Слежение
++«неверный блок». Если модель нарушила договор и маркера нет (на длинных разговорах так
++бывает), полный блок, простоявший на странице без изменений 12 секунд, принимается и без
++него — обычный ответ это не тормозит: при печати текст блока меняется, и отсчёт начинается
++заново; случай виден в журнале панели («принят без маркера конца»). Если сайт свернул или
++удалил само отправленное сообщение, панель предупреждает: без приметы свежесть ответа не
++определить — обновите вкладку чата и нажмите «Продолжить». Слежение
+ не зависит от одной только реакции на изменения: сценарий страницы раз в две секунды
+ перепроверяет её текст сам — на сайтах, где ответ появляется внутри теневого дерева или
+ показывается сменой атрибутов, наблюдатель мутаций молчит, а перепроверка видит блок
+diff --git a/docs/TZ.md b/docs/TZ.md
+index a7a3a77..94167a4 100644
+--- a/docs/TZ.md
++++ b/docs/TZ.md
+@@ -1,6 +1,6 @@
+ # ChatHands — техническое задание
+ 
+-Версия документа соответствует ChatHands 0.2.71. Документ описывает, что инструмент должен
++Версия документа соответствует ChatHands 0.2.72. Документ описывает, что инструмент должен
+ делать и каким правилам подчиняться. Состояние реализации и проверки каждого раздела — в
+ [разделе 11](#11-проверка-и-приёмка) и в `README.md`.
+ 
+@@ -156,7 +156,17 @@
+   маркера с кодом (договор из инструкции): общий маркер `@@END` без кода (диалог двух
+   моделей, сессии без инструкции) блоки не задерживает и работает ускорителем тишины —
+   модели, которой его не заказывали, можно его и не писать; при обрыве (застой без примет
+-  генерации) блоки отдаются как есть — это путь «ответ оборван без маркера». Блоки
++  генерации) блоки отдаются как есть — это путь «ответ оборван без маркера». Второй выход
++  из «забытого маркера» — устойчивость: полный блок, чей текст простоял на странице без
++  изменений дольше 12 секунд, отдаётся панели и без маркера; при живой печати текст блока
++  постоянно меняется, отсчёт начинается заново, поэтому обычный ответ эта задержка не
++  тормозит, а срабатывает она только на нарушенный договор. Такой приём помечается в
++  журнале панели («принят без маркера конца») — массовый отказ модели от маркера виден
++  сразу. Если примета отправленного сообщения пропала со страницы (сайт свернул или удалил
++  сообщение — виртуальные списки длинных разговоров), страница убеждается в пропаже (до
++  8 секунд) и сообщает панели, а панель показывает предупреждение: без приметы свежесть
++  ответа не определяется, блоки приходят как история — выход: обновить вкладку чата и
++  нажать «Продолжить». Блоки
+   ищутся и по событиям изменения страницы, и периодической перепроверкой её текста
+   (раз в две секунды; она же переоценивает тишину страницы): появление блока не зависит
+   только от событий наблюдателя мутаций, который не видит изменений внутри теневых деревьев
+diff --git a/package.json b/package.json
+index 147c7aa..ef34ee8 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "chathands",
+-  "version": "0.2.71",
++  "version": "0.2.72",
+   "private": true,
+   "description": "ChatHands — «руки» для ИИ в обычном веб-чате: окно на AutoHotkey v2 и WebView2 выполняет команды ИИ в выбранной папке Windows",
+   "type": "module",
+diff --git a/src/core.ahk b/src/core.ahk
+index 53a733e..8f86ec3 100644
+--- a/src/core.ahk
++++ b/src/core.ahk
+@@ -315,7 +315,7 @@ class HandsText {
+ 
+ ; ───────────────────────── ядро ─────────────────────────
+ class HandsCore {
+-    static Version := '0.2.71'
++    static Version := '0.2.72'
+ 
+     ; Типы файлов, которые команда open открывает без включённого запуска программ.
+     static SafeOpenTypes := HandsCore.MakeSet('txt md log csv tsv json xml yaml yml ini pdf png jpg jpeg gif bmp webp docx xlsx pptx rtf odt ods odp html htm')
+diff --git a/tests/fake-host.mjs b/tests/fake-host.mjs
+index 01183fb..1e9af3f 100644
+--- a/tests/fake-host.mjs
++++ b/tests/fake-host.mjs
+@@ -213,7 +213,7 @@ export function createFakeHost(options = {}) {
+   }
+ 
+   const core = {
+-    hello: () => ['0.2.71', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
++    hello: () => ['0.2.72', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
+     'ws.choose'() {
+       if (!state.pick) throw new HandsError('cancelled', 'папка не выбрана');
+       if (!/^[a-z]:\\[^\\]/i.test(state.pick) || /^[a-z]:\\(windows|program files|users)(\\|$)/i.test(state.pick)) throw new HandsError('bad_root', 'системная папка рабочей папкой быть не может');
+diff --git a/tests/unit/engine.test.mjs b/tests/unit/engine.test.mjs
+index 78a50fc..68f9996 100644
+--- a/tests/unit/engine.test.mjs
++++ b/tests/unit/engine.test.mjs
+@@ -315,6 +315,37 @@ test('ручной режим: блок ждёт нажатия, выполня
+   }
+ });
+ 
++test('пропажа приметы отправленного сообщения — предупреждение, а не тишина', async () => {
++  const t = await createRig({ mode: 'auto' });
++  try {
++    t.chat.hello();
++    t.chat.userSends();
++    t.chat.emit({ t: 'anchorlost', href: 'https://chat.test/длинный-разговор' });
++    await settle();
++    assert.ok(t.engine.state.journal.some((line) => line.includes('примета отправленного сообщения пропала')), 'запись в журнале');
++    assert.ok(t.engine.state.notices.some((n) => n.kind === 'warn' && n.text.includes('Примета последнего')), 'предупреждение показано');
++    // Автоматика не встаёт на предохранитель: это подсказка, а не остановка.
++    assert.equal(t.engine.state.hold, false);
++  } finally {
++    t.cleanup();
++  }
++});
++
++test('блок без маркера конца (grace) выполняется сам и пишется в журнал', async () => {
++  const t = await createRig({ mode: 'auto' });
++  try {
++    t.chat.userSends();
++    t.chat.blocks({ text: block(7, [['fs.write', 'без-маркера.txt', 'работает']]), own: false, after: true, grace: true });
++    t.chat.quiet();
++    await settle();
++    assert.equal(t.entry(7).status, 'done', 'grace-блок выполняется как свежий ответ');
++    assert.equal(readFileSync(file(t, 'без-маркера.txt'), 'utf8'), 'работает');
++    assert.ok(t.engine.state.journal.some((line) => line.includes('блок 7: принят без маркера конца')), 'случай виден в журнале');
++  } finally {
++    t.cleanup();
++  }
++});
++
+ test('сами не выполняются: блок пользователя, старый блок, повтор', async () => {
+   const t = await createRig({ mode: 'auto' });
+   try {
+diff --git a/tests/unit/reply.test.mjs b/tests/unit/reply.test.mjs
+index 0a49a1e..5d07d2d 100644
+--- a/tests/unit/reply.test.mjs
++++ b/tests/unit/reply.test.mjs
+@@ -34,11 +34,11 @@ function extractFn(name) {
+   return source;
+ }
+ 
+-const names = ['hashText', 'blockKey', 'lastMarkerLine', 'scanReply', 'hasOpenReply'];
++const names = ['hashText', 'blockKey', 'lastMarkerLine', 'scanReply', 'hasOpenReply', 'markerGate'];
+ const fn = new Function(
+   `${names.map(extractFn).join('\n')}; return { ${names.join(', ')} };`,
+ )();
+-const { scanReply, blockKey, hasOpenReply } = fn;
++const { scanReply, blockKey, hasOpenReply, markerGate } = fn;
+ 
+ const promptFull = [
+   'ChatHands ведёт между тобой и второй моделью последовательный диалог. Это обычное сообщение, не команда для компьютера.',
+@@ -98,3 +98,16 @@ test('у разных ответов разные blockKey — фильтр по
+   assert.notEqual(blockKey(reply1), blockKey('Реплика модели 1: доступ нужен, но с ограничениями.'));
+   assert.equal(blockKey(`  ${reply1}  `), blockKey(reply1), 'пробелы по краям не меняют ключ');
+ });
++
++test('гейт маркера: маркер найден — блок отдаётся сразу, без устойчивости', () => {
++  assert.deepEqual(markerGate(true, true, undefined, 1000, 12000), { deliver: true, grace: false });
++  assert.deepEqual(markerGate(true, false, 0, 1000, 12000), { deliver: true, grace: false });
++});
++
++test('гейт маркера: без маркера блок держится, пока не простоит срок, потом отдаётся с пометкой grace', () => {
++  assert.deepEqual(markerGate(false, true, undefined, 1000, 12000), { deliver: false, grace: false }, 'первое появление — только отсчёт');
++  assert.deepEqual(markerGate(false, true, 1000, 8000, 12000), { deliver: false, grace: false }, 'младше срока — ждём');
++  assert.deepEqual(markerGate(false, true, 1000, 13000, 12000), { deliver: true, grace: true }, 'простоял срок — отдаётся без маркера');
++  assert.deepEqual(markerGate(false, true, 0, 12000, 12000), { deliver: true, grace: true }, 'ровно срок — уже отдаётся');
++  assert.deepEqual(markerGate(false, false, 0, 13000, 12000), { deliver: false, grace: false }, 'не вооружено — гейт не работает (без ожидания sealed и так true)');
++});
+diff --git a/tests/vectors/host-contract.tsv b/tests/vectors/host-contract.tsv
+index e91f93e..82d27a2 100644
+--- a/tests/vectors/host-contract.tsv
++++ b/tests/vectors/host-contract.tsv
+@@ -90,7 +90,7 @@ store.append	settings	x	=>	err	bad_args
+ store.set	journal	x	=>	err	bad_args
+ 
+ # запуск программ: выключен, пока пользователь не включит его в окне Windows
+-hello	=>	ok	0.2.71	*	*	*	deny	*	0	*	0
++hello	=>	ok	0.2.72	*	*	*	deny	*	0	*	0
+ cfg.runPolicy	=>	ok	deny	0
+ proc.run	echo 1	=>	err	run_disabled
+ fs.write	tool.exe	MZ	=>	ok	2	0	utf-8
+diff --git a/web/agent/agent.bundle.js b/web/agent/agent.bundle.js
+index d89e89e..1536b8c 100644
+--- a/web/agent/agent.bundle.js
++++ b/web/agent/agent.bundle.js
+@@ -458,6 +458,9 @@ let outputBefore = '';
+ let responseSent = false;
+ const postedReplies = []; // хеши ответов, уже отправленных панели: один ответ не отдаётся дважды
+ let movedPosted = false; // событие «тихий переезд» для этого ожидания уже отправлено
++const stableSince = new Map(); // ключ полного блока → когда его текст впервые увиден неизменным
++let anchorLostAt = 0; // когда примета отправленного сообщения пропала со страницы
++let anchorLostPosted = false; // предупреждение о пропаже приметы уже отправлено
+ 
+ // Примета отправленного сообщения, по которой его можно узнать на странице: первые
+ // несколько слов подряд (буквы и цифры сайт при показе не меняет, в отличие от разметки).
+@@ -510,6 +513,8 @@ function noteComposer() {
+       outputBefore = cfg.outputSel ? selectedOutput() : '';
+       responseSent = false;
+       movedPosted = false;
++      anchorLostAt = 0;
++      anchorLostPosted = false;
+     }
+     pendingBefore = null;
+     pendingKeys = null;
+@@ -536,6 +541,18 @@ function collectBlockKeys() {
+   return keys;
+ }
+ 
++/** Решение гейта маркера конца: отдавать ли полный блок панели сейчас.
++ * sealed — маркер найден ниже приметы (или ожидание не вооружено); armed — ждём ответ;
++ * since — когда полный текст блока впервые увиден неизменным (undefined — только что);
++ * graceMs — предельный простой полного блока без маркера. Чистая функция: проверяется
++ * юнит-тестами из собранного бандла (см. tests/unit/reply.test.mjs). */
++function markerGate(sealed, armed, since, nowMs, graceMs) {
++  if (sealed) return { deliver: true, grace: false };
++  if (!armed || since === undefined) return { deliver: false, grace: false };
++  if (nowMs - since >= graceMs) return { deliver: true, grace: true };
++  return { deliver: false, grace: false };
++}
++
+ function scan() {
+   scanTimer = 0;
+   noteComposer();
+@@ -607,22 +624,42 @@ function scan() {
+   lastPartial = '';
+   // Ответ ещё пишется (своего маркера конца нет): блоки не отдаются. После закрытия
+   // ответа они будут найдены заново и отданы — счётчик сообщённого это учитывает.
+-  // Исключение — застой: мёртвая страница выдаёт блоки как есть, это путь
+-  // «ответ оборван без маркера».
++  // Исключения — застой: мёртвая страница выдаёт блоки как есть (путь «ответ оборван
++  // без маркера»), и простой полного блока дольше MARKER_GRACE_MS: договор «@@END(код)»
++  // модели нарушают, а живая страница не даёт спасти обмен по неподвижности.
+   const sealed = replySealed(page, found, anchorEnd) || Date.now() - lastActivityAt >= STALL_MS;
++  // Примета отправленного сообщения потеряна: сайт свернул или удалил наше сообщение.
++  // Молчать нельзя — панель должна знать, что свежесть ответа теперь не определить.
++  if (armed && anchor && anchorEnd < 0) {
++    if (!anchorLostAt) anchorLostAt = Date.now();
++    if (!anchorLostPosted && Date.now() - anchorLostAt >= ANCHOR_LOST_MS) {
++      anchorLostPosted = true;
++      post({ t: 'anchorlost', href: location.href.slice(0, 300) });
++    }
++  } else {
++    anchorLostAt = 0;
++    anchorLostPosted = false;
++  }
++  if (stableSince.size > 3000) stableSince.clear(); // длинный разговор не копит карту бесконечно
++  const nowMs = Date.now();
+   for (const block of found) {
+     if (!block.complete) {
+       if (isAfter(block)) lastPartial = block.json.slice(0, 200) || PC_MARK;
+       continue;
+     }
+-    if (!sealed) continue;
+     if (block.json.length > 1024 * 1024) continue;
+     const key = blockKey(block.json);
++    const gate = markerGate(sealed, armed, stableSince.get(key), nowMs, MARKER_GRACE_MS);
++    if (!gate.deliver) {
++      if (stableSince.get(key) === undefined) stableSince.set(key, nowMs);
++      continue;
++    }
++    stableSince.delete(key);
+     const count = (counts.get(key) || 0) + 1;
+     counts.set(key, count);
+     if (count > (reported.get(key) || 0) && fresh.length < 50) {
+       reported.set(key, count);
+-      fresh.push({ text: block.json, n: count, own: typed.has(looseKey(block.json)), after: isAfter(block) });
++      fresh.push({ text: block.json, n: count, own: typed.has(looseKey(block.json)), after: isAfter(block), grace: gate.grace });
+     }
+   }
+   if (fresh.length) post({ t: 'blocks', list: fresh });
+@@ -640,6 +677,20 @@ const STALL_MS = 90000;
+ // (модели с «подумать перед ответом») может минутами не менять ни одного знака на странице.
+ // Дольше этого примета генерации считается застрявшей навсегда, и мёртвый обмен завершается.
+ const STALL_GENERATE_MS = 300000;
++// Сколько ещё ждём маркер конца ответа, прежде чем отдавать полные блоки без него.
++// Договор «@@END(код)» модели нарушают: чем длиннее разговор, тем чаще «забывается»
++// инструкция — ответ написан целиком, а маркера нет. Страница при этом продолжает
++// жить (приметы генерации, анимации, часы), и спасение по 90-секундной неподвижности
++// не срабатывает: полные блоки остаются закрытыми, но неотданными, и обмен стоит до
++// перезагрузки вкладки. Выход: полный блок, простоявший на странице без изменений
++// дольше этого срока, отдаётся и без маркера. Во время живой печати текст блока
++// меняется постоянно, и отсчёт каждый раз начинается заново, — готовый ответ эта
++// задержка не тормозит, а спасает только «забытый маркер».
++const MARKER_GRACE_MS = 12000;
++// Сколько ждём устойчивой пропажи приметы отправленного сообщения, прежде чем
++// сообщить панели: сайт свернул или удалил наше сообщение (виртуальные списки
++// длинных разговоров), и свежесть ответа больше не определить.
++const ANCHOR_LOST_MS = 8000;
+ 
+ /** Позиция в сплошном (strip) тексте, ниже которой начинается свежий ответ ИИ: конец
+  * приметы последнего отправленного сообщения. Ответ всегда стоит на странице ниже нашего
+@@ -1020,6 +1071,8 @@ const OPS = {
+     outputBefore = cfg.outputSel ? selectedOutput() : '';
+     responseSent = false;
+     movedPosted = false;
++    anchorLostAt = 0;
++    anchorLostPosted = false;
+     pendingBefore = null;
+     pendingKeys = null;
+     return { ok: true, armed: true };
+diff --git a/web/agent/agent.src.js b/web/agent/agent.src.js
+index 9fec4ef..c763e33 100644
+--- a/web/agent/agent.src.js
++++ b/web/agent/agent.src.js
+@@ -367,6 +367,9 @@ let outputBefore = '';
+ let responseSent = false;
+ const postedReplies = []; // хеши ответов, уже отправленных панели: один ответ не отдаётся дважды
+ let movedPosted = false; // событие «тихий переезд» для этого ожидания уже отправлено
++const stableSince = new Map(); // ключ полного блока → когда его текст впервые увиден неизменным
++let anchorLostAt = 0; // когда примета отправленного сообщения пропала со страницы
++let anchorLostPosted = false; // предупреждение о пропаже приметы уже отправлено
+ 
+ // Примета отправленного сообщения, по которой его можно узнать на странице: первые
+ // несколько слов подряд (буквы и цифры сайт при показе не меняет, в отличие от разметки).
+@@ -419,6 +422,8 @@ function noteComposer() {
+       outputBefore = cfg.outputSel ? selectedOutput() : '';
+       responseSent = false;
+       movedPosted = false;
++      anchorLostAt = 0;
++      anchorLostPosted = false;
+     }
+     pendingBefore = null;
+     pendingKeys = null;
+@@ -445,6 +450,18 @@ function collectBlockKeys() {
+   return keys;
+ }
+ 
++/** Решение гейта маркера конца: отдавать ли полный блок панели сейчас.
++ * sealed — маркер найден ниже приметы (или ожидание не вооружено); armed — ждём ответ;
++ * since — когда полный текст блока впервые увиден неизменным (undefined — только что);
++ * graceMs — предельный простой полного блока без маркера. Чистая функция: проверяется
++ * юнит-тестами из собранного бандла (см. tests/unit/reply.test.mjs). */
++function markerGate(sealed, armed, since, nowMs, graceMs) {
++  if (sealed) return { deliver: true, grace: false };
++  if (!armed || since === undefined) return { deliver: false, grace: false };
++  if (nowMs - since >= graceMs) return { deliver: true, grace: true };
++  return { deliver: false, grace: false };
++}
++
+ function scan() {
+   scanTimer = 0;
+   noteComposer();
+@@ -516,22 +533,42 @@ function scan() {
+   lastPartial = '';
+   // Ответ ещё пишется (своего маркера конца нет): блоки не отдаются. После закрытия
+   // ответа они будут найдены заново и отданы — счётчик сообщённого это учитывает.
+-  // Исключение — застой: мёртвая страница выдаёт блоки как есть, это путь
+-  // «ответ оборван без маркера».
++  // Исключения — застой: мёртвая страница выдаёт блоки как есть (путь «ответ оборван
++  // без маркера»), и простой полного блока дольше MARKER_GRACE_MS: договор «@@END(код)»
++  // модели нарушают, а живая страница не даёт спасти обмен по неподвижности.
+   const sealed = replySealed(page, found, anchorEnd) || Date.now() - lastActivityAt >= STALL_MS;
++  // Примета отправленного сообщения потеряна: сайт свернул или удалил наше сообщение.
++  // Молчать нельзя — панель должна знать, что свежесть ответа теперь не определить.
++  if (armed && anchor && anchorEnd < 0) {
++    if (!anchorLostAt) anchorLostAt = Date.now();
++    if (!anchorLostPosted && Date.now() - anchorLostAt >= ANCHOR_LOST_MS) {
++      anchorLostPosted = true;
++      post({ t: 'anchorlost', href: location.href.slice(0, 300) });
++    }
++  } else {
++    anchorLostAt = 0;
++    anchorLostPosted = false;
++  }
++  if (stableSince.size > 3000) stableSince.clear(); // длинный разговор не копит карту бесконечно
++  const nowMs = Date.now();
+   for (const block of found) {
+     if (!block.complete) {
+       if (isAfter(block)) lastPartial = block.json.slice(0, 200) || PC_MARK;
+       continue;
+     }
+-    if (!sealed) continue;
+     if (block.json.length > 1024 * 1024) continue;
+     const key = blockKey(block.json);
++    const gate = markerGate(sealed, armed, stableSince.get(key), nowMs, MARKER_GRACE_MS);
++    if (!gate.deliver) {
++      if (stableSince.get(key) === undefined) stableSince.set(key, nowMs);
++      continue;
++    }
++    stableSince.delete(key);
+     const count = (counts.get(key) || 0) + 1;
+     counts.set(key, count);
+     if (count > (reported.get(key) || 0) && fresh.length < 50) {
+       reported.set(key, count);
+-      fresh.push({ text: block.json, n: count, own: typed.has(looseKey(block.json)), after: isAfter(block) });
++      fresh.push({ text: block.json, n: count, own: typed.has(looseKey(block.json)), after: isAfter(block), grace: gate.grace });
+     }
+   }
+   if (fresh.length) post({ t: 'blocks', list: fresh });
+@@ -549,6 +586,20 @@ const STALL_MS = 90000;
+ // (модели с «подумать перед ответом») может минутами не менять ни одного знака на странице.
+ // Дольше этого примета генерации считается застрявшей навсегда, и мёртвый обмен завершается.
+ const STALL_GENERATE_MS = 300000;
++// Сколько ещё ждём маркер конца ответа, прежде чем отдавать полные блоки без него.
++// Договор «@@END(код)» модели нарушают: чем длиннее разговор, тем чаще «забывается»
++// инструкция — ответ написан целиком, а маркера нет. Страница при этом продолжает
++// жить (приметы генерации, анимации, часы), и спасение по 90-секундной неподвижности
++// не срабатывает: полные блоки остаются закрытыми, но неотданными, и обмен стоит до
++// перезагрузки вкладки. Выход: полный блок, простоявший на странице без изменений
++// дольше этого срока, отдаётся и без маркера. Во время живой печати текст блока
++// меняется постоянно, и отсчёт каждый раз начинается заново, — готовый ответ эта
++// задержка не тормозит, а спасает только «забытый маркер».
++const MARKER_GRACE_MS = 12000;
++// Сколько ждём устойчивой пропажи приметы отправленного сообщения, прежде чем
++// сообщить панели: сайт свернул или удалил наше сообщение (виртуальные списки
++// длинных разговоров), и свежесть ответа больше не определить.
++const ANCHOR_LOST_MS = 8000;
+ 
+ /** Позиция в сплошном (strip) тексте, ниже которой начинается свежий ответ ИИ: конец
+  * приметы последнего отправленного сообщения. Ответ всегда стоит на странице ниже нашего
+@@ -929,6 +980,8 @@ const OPS = {
+     outputBefore = cfg.outputSel ? selectedOutput() : '';
+     responseSent = false;
+     movedPosted = false;
++    anchorLostAt = 0;
++    anchorLostPosted = false;
+     pendingBefore = null;
+     pendingKeys = null;
+     return { ok: true, armed: true };
+diff --git a/web/shared/engine.js b/web/shared/engine.js
+index 0b148ed..385e6af 100644
+--- a/web/shared/engine.js
++++ b/web/shared/engine.js
+@@ -277,6 +277,15 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
+         attention();
+         emit();
+         break;
++      case 'anchorlost':
++        // Примета отправленного сообщения пропала со страницы: сайт свернул или удалил
++        // наше сообщение (виртуальные списки длинных разговоров). Пока приметы нет,
++        // страница не может отличить свежий ответ от истории: блоки приходят как
++        // «история» и сами не выполняются. Не тихий отказ — видимое предупреждение.
++        journal('примета отправленного сообщения пропала со страницы — свежие блоки могут приходить как история');
++        notice('warn', 'Примета последнего отправленного сообщения пропала со страницы (сайт свернул или убрал его). Автоприём ответа может не сработать: если ответ ИИ долго не появляется — обновите вкладку чата и нажмите «Продолжить».');
++        emit();
++        break;
+       case 'response':
+         if (responseResolve && typeof message.text === 'string') {
+           const resolve = responseResolve;
+@@ -377,6 +386,12 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
+       saveMemorySoon();
+     }
+ 
++    if (item.grace === true) {
++      // Блок принят без маркера конца (простоял на странице без изменений — Раунд 49).
++      // Не ошибка, но в журнал: если модель массово перестала писать маркер, это видно.
++      journal(`блок ${entry.id || '?'}: принят без маркера конца — текст блока простоял на странице неизменным`);
++    }
++
+     if (item.own === true || ownKeys.has(loose)) {
+       entry.status = 'own';
+       entry.reason = 'Блок из вашего сообщения — сам он не выполняется.';

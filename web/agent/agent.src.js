@@ -367,6 +367,9 @@ let outputBefore = '';
 let responseSent = false;
 const postedReplies = []; // хеши ответов, уже отправленных панели: один ответ не отдаётся дважды
 let movedPosted = false; // событие «тихий переезд» для этого ожидания уже отправлено
+const stableSince = new Map(); // ключ полного блока → когда его текст впервые увиден неизменным
+let anchorLostAt = 0; // когда примета отправленного сообщения пропала со страницы
+let anchorLostPosted = false; // предупреждение о пропаже приметы уже отправлено
 
 // Примета отправленного сообщения, по которой его можно узнать на странице: первые
 // несколько слов подряд (буквы и цифры сайт при показе не меняет, в отличие от разметки).
@@ -419,6 +422,8 @@ function noteComposer() {
       outputBefore = cfg.outputSel ? selectedOutput() : '';
       responseSent = false;
       movedPosted = false;
+      anchorLostAt = 0;
+      anchorLostPosted = false;
     }
     pendingBefore = null;
     pendingKeys = null;
@@ -443,6 +448,18 @@ function collectBlockKeys() {
     if (keys.size >= 600) break;
   }
   return keys;
+}
+
+/** Решение гейта маркера конца: отдавать ли полный блок панели сейчас.
+ * sealed — маркер найден ниже приметы (или ожидание не вооружено); armed — ждём ответ;
+ * since — когда полный текст блока впервые увиден неизменным (undefined — только что);
+ * graceMs — предельный простой полного блока без маркера. Чистая функция: проверяется
+ * юнит-тестами из собранного бандла (см. tests/unit/reply.test.mjs). */
+function markerGate(sealed, armed, since, nowMs, graceMs) {
+  if (sealed) return { deliver: true, grace: false };
+  if (!armed || since === undefined) return { deliver: false, grace: false };
+  if (nowMs - since >= graceMs) return { deliver: true, grace: true };
+  return { deliver: false, grace: false };
 }
 
 function scan() {
@@ -516,22 +533,42 @@ function scan() {
   lastPartial = '';
   // Ответ ещё пишется (своего маркера конца нет): блоки не отдаются. После закрытия
   // ответа они будут найдены заново и отданы — счётчик сообщённого это учитывает.
-  // Исключение — застой: мёртвая страница выдаёт блоки как есть, это путь
-  // «ответ оборван без маркера».
+  // Исключения — застой: мёртвая страница выдаёт блоки как есть (путь «ответ оборван
+  // без маркера»), и простой полного блока дольше MARKER_GRACE_MS: договор «@@END(код)»
+  // модели нарушают, а живая страница не даёт спасти обмен по неподвижности.
   const sealed = replySealed(page, found, anchorEnd) || Date.now() - lastActivityAt >= STALL_MS;
+  // Примета отправленного сообщения потеряна: сайт свернул или удалил наше сообщение.
+  // Молчать нельзя — панель должна знать, что свежесть ответа теперь не определить.
+  if (armed && anchor && anchorEnd < 0) {
+    if (!anchorLostAt) anchorLostAt = Date.now();
+    if (!anchorLostPosted && Date.now() - anchorLostAt >= ANCHOR_LOST_MS) {
+      anchorLostPosted = true;
+      post({ t: 'anchorlost', href: location.href.slice(0, 300) });
+    }
+  } else {
+    anchorLostAt = 0;
+    anchorLostPosted = false;
+  }
+  if (stableSince.size > 3000) stableSince.clear(); // длинный разговор не копит карту бесконечно
+  const nowMs = Date.now();
   for (const block of found) {
     if (!block.complete) {
       if (isAfter(block)) lastPartial = block.json.slice(0, 200) || PC_MARK;
       continue;
     }
-    if (!sealed) continue;
     if (block.json.length > 1024 * 1024) continue;
     const key = blockKey(block.json);
+    const gate = markerGate(sealed, armed, stableSince.get(key), nowMs, MARKER_GRACE_MS);
+    if (!gate.deliver) {
+      if (stableSince.get(key) === undefined) stableSince.set(key, nowMs);
+      continue;
+    }
+    stableSince.delete(key);
     const count = (counts.get(key) || 0) + 1;
     counts.set(key, count);
     if (count > (reported.get(key) || 0) && fresh.length < 50) {
       reported.set(key, count);
-      fresh.push({ text: block.json, n: count, own: typed.has(looseKey(block.json)), after: isAfter(block) });
+      fresh.push({ text: block.json, n: count, own: typed.has(looseKey(block.json)), after: isAfter(block), grace: gate.grace });
     }
   }
   if (fresh.length) post({ t: 'blocks', list: fresh });
@@ -549,6 +586,20 @@ const STALL_MS = 90000;
 // (модели с «подумать перед ответом») может минутами не менять ни одного знака на странице.
 // Дольше этого примета генерации считается застрявшей навсегда, и мёртвый обмен завершается.
 const STALL_GENERATE_MS = 300000;
+// Сколько ещё ждём маркер конца ответа, прежде чем отдавать полные блоки без него.
+// Договор «@@END(код)» модели нарушают: чем длиннее разговор, тем чаще «забывается»
+// инструкция — ответ написан целиком, а маркера нет. Страница при этом продолжает
+// жить (приметы генерации, анимации, часы), и спасение по 90-секундной неподвижности
+// не срабатывает: полные блоки остаются закрытыми, но неотданными, и обмен стоит до
+// перезагрузки вкладки. Выход: полный блок, простоявший на странице без изменений
+// дольше этого срока, отдаётся и без маркера. Во время живой печати текст блока
+// меняется постоянно, и отсчёт каждый раз начинается заново, — готовый ответ эта
+// задержка не тормозит, а спасает только «забытый маркер».
+const MARKER_GRACE_MS = 12000;
+// Сколько ждём устойчивой пропажи приметы отправленного сообщения, прежде чем
+// сообщить панели: сайт свернул или удалил наше сообщение (виртуальные списки
+// длинных разговоров), и свежесть ответа больше не определить.
+const ANCHOR_LOST_MS = 8000;
 
 /** Позиция в сплошном (strip) тексте, ниже которой начинается свежий ответ ИИ: конец
  * приметы последнего отправленного сообщения. Ответ всегда стоит на странице ниже нашего
@@ -929,6 +980,8 @@ const OPS = {
     outputBefore = cfg.outputSel ? selectedOutput() : '';
     responseSent = false;
     movedPosted = false;
+    anchorLostAt = 0;
+    anchorLostPosted = false;
     pendingBefore = null;
     pendingKeys = null;
     return { ok: true, armed: true };

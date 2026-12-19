@@ -315,6 +315,37 @@ test('ручной режим: блок ждёт нажатия, выполня�
   }
 });
 
+test('пропажа приметы отправленного сообщения — предупреждение, а не тишина', async () => {
+  const t = await createRig({ mode: 'auto' });
+  try {
+    t.chat.hello();
+    t.chat.userSends();
+    t.chat.emit({ t: 'anchorlost', href: 'https://chat.test/длинный-разговор' });
+    await settle();
+    assert.ok(t.engine.state.journal.some((line) => line.includes('примета отправленного сообщения пропала')), 'запись в журнале');
+    assert.ok(t.engine.state.notices.some((n) => n.kind === 'warn' && n.text.includes('Примета последнего')), 'предупреждение показано');
+    // Автоматика не встаёт на предохранитель: это подсказка, а не остановка.
+    assert.equal(t.engine.state.hold, false);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('блок без маркера конца (grace) выполняется сам и пишется в журнал', async () => {
+  const t = await createRig({ mode: 'auto' });
+  try {
+    t.chat.userSends();
+    t.chat.blocks({ text: block(7, [['fs.write', 'без-маркера.txt', 'работает']]), own: false, after: true, grace: true });
+    t.chat.quiet();
+    await settle();
+    assert.equal(t.entry(7).status, 'done', 'grace-блок выполняется как свежий ответ');
+    assert.equal(readFileSync(file(t, 'без-маркера.txt'), 'utf8'), 'работает');
+    assert.ok(t.engine.state.journal.some((line) => line.includes('блок 7: принят без маркера конца')), 'случай виден в журнале');
+  } finally {
+    t.cleanup();
+  }
+});
+
 test('сами не выполняются: блок пользователя, старый блок, повтор', async () => {
   const t = await createRig({ mode: 'auto' });
   try {

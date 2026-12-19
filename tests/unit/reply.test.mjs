@@ -34,11 +34,11 @@ function extractFn(name) {
   return source;
 }
 
-const names = ['hashText', 'blockKey', 'lastMarkerLine', 'scanReply', 'hasOpenReply'];
+const names = ['hashText', 'blockKey', 'lastMarkerLine', 'scanReply', 'hasOpenReply', 'markerGate'];
 const fn = new Function(
   `${names.map(extractFn).join('\n')}; return { ${names.join(', ')} };`,
 )();
-const { scanReply, blockKey, hasOpenReply } = fn;
+const { scanReply, blockKey, hasOpenReply, markerGate } = fn;
 
 const promptFull = [
   'ChatHands ведёт между тобой и второй моделью последовательный диалог. Это обычное сообщение, не команда для компьютера.',
@@ -97,4 +97,17 @@ test('процитированная строка инструкции не ме
 test('у разных ответов разные blockKey — фильтр повторов в onQuiet различает их', () => {
   assert.notEqual(blockKey(reply1), blockKey('Реплика модели 1: доступ нужен, но с ограничениями.'));
   assert.equal(blockKey(`  ${reply1}  `), blockKey(reply1), 'пробелы по краям не меняют ключ');
+});
+
+test('гейт маркера: маркер найден — блок отдаётся сразу, без устойчивости', () => {
+  assert.deepEqual(markerGate(true, true, undefined, 1000, 12000), { deliver: true, grace: false });
+  assert.deepEqual(markerGate(true, false, 0, 1000, 12000), { deliver: true, grace: false });
+});
+
+test('гейт маркера: без маркера блок держится, пока не простоит срок, потом отдаётся с пометкой grace', () => {
+  assert.deepEqual(markerGate(false, true, undefined, 1000, 12000), { deliver: false, grace: false }, 'первое появление — только отсчёт');
+  assert.deepEqual(markerGate(false, true, 1000, 8000, 12000), { deliver: false, grace: false }, 'младше срока — ждём');
+  assert.deepEqual(markerGate(false, true, 1000, 13000, 12000), { deliver: true, grace: true }, 'простоял срок — отдаётся без маркера');
+  assert.deepEqual(markerGate(false, true, 0, 12000, 12000), { deliver: true, grace: true }, 'ровно срок — уже отдаётся');
+  assert.deepEqual(markerGate(false, false, 0, 13000, 12000), { deliver: false, grace: false }, 'не вооружено — гейт не работает (без ожидания sealed и так true)');
 });
