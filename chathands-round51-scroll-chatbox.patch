@@ -1,0 +1,553 @@
+diff --git a/PATCHES.md b/PATCHES.md
+index dbd78e5..51a7d43 100644
+--- a/PATCHES.md
++++ b/PATCHES.md
+@@ -2177,3 +2177,42 @@ tests/vectors/host-contract.tsv, README.md, docs/TZ.md).
+ 
+ **Версия.** 0.2.73 (package.json, src/core.ahk, tests/fake-host.mjs,
+ tests/vectors/host-contract.tsv, README.md, docs/TZ.md).
++
++---
++
++## Раунд 51 — прижим прокрутки находит список сообщений и уступает читающему
++
++**Задача (полевая проверка ГигаЧата).** Автопрокрутка из Раунда 50 на ГигаЧате не работает.
++Причина: прижимался круг предков **последнего текстового узла страницы** — но когда новый
++ответ ещё не показан (ленивый список), последний узел разметки не разговор, а что-то
++служебное: поле ввода, подвал, скрытый элемент. У таких предков списка сообщений нет, и
++прижимать было нечего — документ целиком многие чаты не прокручивают, у приложения вся
++высота занята и прокрутка живёт во внутреннем контейнере, который наш способ не находил.
++Обсуждено и решение против второй напасти — конфликта с читающим: перехватывать мышь не
++нужно, достаточно наблюдать за колесом и клавишами.
++
++**Как сделано (`web/agent/agent.src.js`).** Контейнер списка сообщений теперь ищется, а не
++берётся «где придётся» (`pickChatBox`): сначала широкие прокручиваемые предки последнего
++текста страницы; если у последнего текста таких нет (ответ ещё не показан — тот самый
++случай ГигаЧата), берётся самый длинный широкий прокручиваемый контейнер страницы
++(`findScrollables`): у длинного разговора самая длинная прокрутка — «появление полосы
++прокрутки», как и предлагалось, и есть примета списка сообщений. Ширина (не меньше трети
++окна) отсекает узкие боковые списки, поиск обходит и открытые shadow roots веб-компонентов,
++подъём по предкам пересекает границу shadow root на host-элемент, в признак прокрутки
++добавлен `overlay`. Контейнер кешируется и перепоискивается, когда пропал из разметки или
++давно не проверялся: сайт пересобирает страницу между сообщениями, а при новом вооружении
++поиск начинается заново. Если прямая прокрутка контейнер не сдвинула (виртуальные списки,
++которые листаются событиями), посылается событие колеса — ровно один раз, на недокрученный
++остаток, ничего не отменяя. Уступание читающему: колесо вверх, касание списка, PageUp,
++стрелка вверх или Home (события слушаются на просмотр, passive — ничего не перехватывается
++и не отменяется) ставят флаг «листает сам»: прижим молчит, пока пользователь сам не вернётся
++к концу списка, либо до следующего сообщения. Список сообщений по-прежнему прижимается при
++каждом осмотре страницы и такте страховочного таймера, пока ожидание вооружено.
++
++**Тесты.** Код раунда — швы страницы (поиск контейнера по разметке, события, прокрутка),
++в Node не эмулируются и накрываются браузерными тестами, которые остаются отложенными до
++появления Chromium; модульные 168 сценариев зелёные, бандл пересобран (`npm run build`),
++статическая проверка проходит.
++
++**Версия.** 0.2.74 (package.json, src/core.ahk, tests/fake-host.mjs,
++tests/vectors/host-contract.tsv, README.md, docs/TZ.md).
+diff --git a/README.md b/README.md
+index c43259a..62fe7ca 100644
+--- a/README.md
++++ b/README.md
+@@ -12,7 +12,7 @@ Windows и сам отправляет результат обратно в ча
+ > исходный код. Для человека порядок тот же: сначала «Как это устроено» и «Что это даёт»,
+ > затем установка и практика, в конце — проверка и разработка.
+ 
+-Версия 0.2.73. Логика покрыта автотестами (168 модульных сценариев и 32 сценария в
++Версия 0.2.74. Логика покрыта автотестами (168 модульных сценариев и 32 сценария в
+ настоящем браузере проходят), окно с
+ настоящим WebView2 проверено в работе. Полное описание требований — в
+ [docs/TZ.md](docs/TZ.md); о том, что проверено и что нет, — в разделе
+diff --git a/docs/TZ.md b/docs/TZ.md
+index 74e0a72..e2098bf 100644
+--- a/docs/TZ.md
++++ b/docs/TZ.md
+@@ -1,6 +1,6 @@
+ # ChatHands — техническое задание
+ 
+-Версия документа соответствует ChatHands 0.2.73. Документ описывает, что инструмент должен
++Версия документа соответствует ChatHands 0.2.74. Документ описывает, что инструмент должен
+ делать и каким правилам подчиняться. Состояние реализации и проверки каждого раздела — в
+ [разделе 11](#11-проверка-и-приёмка) и в `README.md`.
+ 
+diff --git a/package.json b/package.json
+index 9f8c65e..41b580b 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "chathands",
+-  "version": "0.2.73",
++  "version": "0.2.74",
+   "private": true,
+   "description": "ChatHands — «руки» для ИИ в обычном веб-чате: окно на AutoHotkey v2 и WebView2 выполняет команды ИИ в выбранной папке Windows",
+   "type": "module",
+diff --git a/src/core.ahk b/src/core.ahk
+index bcc7deb..3af367c 100644
+--- a/src/core.ahk
++++ b/src/core.ahk
+@@ -315,7 +315,7 @@ class HandsText {
+ 
+ ; ───────────────────────── ядро ─────────────────────────
+ class HandsCore {
+-    static Version := '0.2.73'
++    static Version := '0.2.74'
+ 
+     ; Типы файлов, которые команда open открывает без включённого запуска программ.
+     static SafeOpenTypes := HandsCore.MakeSet('txt md log csv tsv json xml yaml yml ini pdf png jpg jpeg gif bmp webp docx xlsx pptx rtf odt ods odp html htm')
+diff --git a/tests/fake-host.mjs b/tests/fake-host.mjs
+index 6a252e8..e600ddd 100644
+--- a/tests/fake-host.mjs
++++ b/tests/fake-host.mjs
+@@ -213,7 +213,7 @@ export function createFakeHost(options = {}) {
+   }
+ 
+   const core = {
+-    hello: () => ['0.2.73', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
++    hello: () => ['0.2.74', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
+     'ws.choose'() {
+       if (!state.pick) throw new HandsError('cancelled', 'папка не выбрана');
+       if (!/^[a-z]:\\[^\\]/i.test(state.pick) || /^[a-z]:\\(windows|program files|users)(\\|$)/i.test(state.pick)) throw new HandsError('bad_root', 'системная папка рабочей папкой быть не может');
+diff --git a/tests/vectors/host-contract.tsv b/tests/vectors/host-contract.tsv
+index a8d6f24..7228bb6 100644
+--- a/tests/vectors/host-contract.tsv
++++ b/tests/vectors/host-contract.tsv
+@@ -90,7 +90,7 @@ store.append	settings	x	=>	err	bad_args
+ store.set	journal	x	=>	err	bad_args
+ 
+ # запуск программ: выключен, пока пользователь не включит его в окне Windows
+-hello	=>	ok	0.2.73	*	*	*	deny	*	0	*	0
++hello	=>	ok	0.2.74	*	*	*	deny	*	0	*	0
+ cfg.runPolicy	=>	ok	deny	0
+ proc.run	echo 1	=>	err	run_disabled
+ fs.write	tool.exe	MZ	=>	ok	2	0	utf-8
+diff --git a/web/agent/agent.bundle.js b/web/agent/agent.bundle.js
+index a3629fd..20cd643 100644
+--- a/web/agent/agent.bundle.js
++++ b/web/agent/agent.bundle.js
+@@ -190,6 +190,7 @@ const strip = (text) => String(text == null ? '' : text).replace(/[\s\u00a0\u200
+ 
+ let composer = null;
+ let lastFocused = null;
++const shadowHosts = []; // элементы с открытым shadow root из последнего сбора текста
+ 
+ /** Весь текст страницы по порядку, кроме поля ввода, сценариев и кнопок. */
+ function collectText() {
+@@ -197,6 +198,7 @@ function collectText() {
+   const nodes = [];
+   const starts = [];
+   let length = 0;
++  shadowHosts.length = 0;
+   const push = (text, node) => {
+     if (!text) return;
+     if (node) {
+@@ -230,7 +232,10 @@ function collectText() {
+       if (SKIP_TAGS.has(tag) || child === composer || child.isContentEditable) continue;
+       const boundary = BLOCK_TAGS.has(tag);
+       if (boundary) push('\n', null);
+-      if (child.shadowRoot) walk(child.shadowRoot);
++      if (child.shadowRoot) {
++        shadowHosts.push(child);
++        walk(child.shadowRoot);
++      }
+       walk(child);
+       if (boundary) push('\n', null);
+     }
+@@ -533,6 +538,9 @@ function noteComposer() {
+       anchorLostPosted = false;
+       noblockPosted = false;
+       truncatedPosted = false;
++      chatBox = null;
++      chatBoxAt = 0;
++      userHoldsScroll = false;
+     }
+     pendingBefore = null;
+     pendingKeys = null;
+@@ -984,32 +992,139 @@ function scheduleEndCheck() {
+ // Длинный ответ растёт вниз. На сайтах с ленивым показом в разметке живёт только то,
+ // что попало в кадр: пока страница не долистана до низа, свежего текста на ней нет
+ // вовсе, и приём ответа стоит — перезагрузка вкладки тут не помогает. Поэтому пока
+-// ждём ответ, при каждом осмотре страницы прижимаем к низу прокручиваемые контейнеры
+-// вокруг последнего текста и сам прокручиваемый документ: растущий ответ не уезжает
+-// за нижнюю границу, а ленивые сайты держат свежий текст в разметке.
++// ждём ответ, прижимаем к низу контейнер списка сообщений и сам прокручиваемый
++// документ: растущий ответ не уезжает за нижнюю границу, а ленивые сайты держат
++// свежий текст в разметке.
++//
++// Контейнер разговора ищется, а не берётся «где придётся»: сначала прокручиваемые
++// предки последнего текста страницы; но когда новый ответ ещё не показан (ленивый
++// список), последним узлом разметки стоит что-то служебное — поле ввода, подвал, —
++// и у него списка сообщений среди предков нет. Тогда берётся самый длинный крупный
++// прокручиваемый контейнер страницы: у длинного разговора самая длинная прокрутка,
++// «появление полосы прокрутки» — и есть примета списка сообщений.
++//
++// Пользователь автопрокрутке не помеха: колёсико вверх, палец на списке, PageUp или
++// стрелка вверх — и прижим молчит, пока он сам не вернётся к концу списка или не
++// уйдёт новое сообщение. Мышь ничем не перехватывается: события слушаются на просмотр
++// (passive) и ничего не отменяют — прокрутка страницы работает как работала.
++
++let chatBox = null;          // найденный контейнер списка сообщений
++let chatBoxAt = 0;           // когда контейнер искали в последний раз
++let userHoldsScroll = false; // пользователь листает сам — автопрокрутка уступает
++
++/** Наблюдение за желанием листать. Только просмотр событий: ничего не перехватывается
++ * и не отменяется, прокрутка и выделение работают как работали. */
++function onScrollIntent(event) {
++  if (event.type === 'wheel') {
++    if (event.deltaY < 0) userHoldsScroll = true; // колёсико вверх — читает историю
++    return;
++  }
++  if (event.type === 'touchstart') { userHoldsScroll = true; return; }
++  if (event.type === 'keydown' && (event.key === 'PageUp' || event.key === 'ArrowUp' || event.key === 'Home')) userHoldsScroll = true;
++}
+ 
+ /** Прокручиваемые предки узла: вертикальная прокрутка включена, содержимое не влезает,
+- * контейнер достаточно высок, чтобы быть списком сообщений, а не выпадающим меню. */
++ * контейнер достаточно высок, чтобы быть списком сообщений, а не выпадающим меню.
++ * Через границу shadow root подъём продолжается на его host-элемент: разговор может
++ * жить внутри веб-компонента. */
+ function scrollableAncestors(node, out) {
+   let el = node && node.nodeType === 1 ? node : node && node.parentElement;
+-  for (let depth = 0; el && depth < 24 && el !== document.body; depth += 1) {
++  for (let depth = 0; el && depth < 30; depth += 1) {
+     let overflow = '';
+     try { overflow = getComputedStyle(el).overflowY; } catch { break; }
+-    if (/(auto|scroll)/.test(overflow) && el.scrollHeight - el.clientHeight > 40 && el.clientHeight > 60) out.push(el);
+-    el = el.parentElement;
++    if (/(auto|scroll|overlay)/.test(overflow) && el.scrollHeight - el.clientHeight > 40 && el.clientHeight > 60) out.push(el);
++    const parent = el.parentElement;
++    if (parent) {
++      el = parent;
++      continue;
++    }
++    const root = el.getRootNode();
++    el = root && root !== document && root.host ? root.host : null;
++  }
++}
++
++/** Прокручиваемые контейнеры страницы: обходятся типовые контейнеры (списки сообщений
++ * живут в div, section, main), а также открытые shadow roots веб-компонентов, собранные
++ * при последнем сборе текста. Дешёвая проверка размеров отсеивает почти всё, дорогой
++ * getComputedStyle достаётся немногим. */
++function findScrollables(out) {
++  const inspect = (root) => {
++    const nodes = root.querySelectorAll('div, section, main, article, ul, ol, aside, nav');
++    for (const el of nodes) {
++      if (el.scrollHeight - el.clientHeight <= 40 || el.clientHeight <= 60) continue;
++      let overflow = '';
++      try { overflow = getComputedStyle(el).overflowY; } catch { continue; }
++      if (/(auto|scroll|overlay)/.test(overflow)) {
++        out.push(el);
++        if (out.length >= 12) return;
++      }
++    }
++  };
++  inspect(document);
++  for (const host of shadowHosts) {
++    if (out.length >= 12) break;
++    if (host.shadowRoot) inspect(host.shadowRoot);
+   }
+ }
+ 
+-/** Прижать прокручиваемые контейнеры к низу: последний текст страницы должен стоять
+- * в кадре. Только вертикаль: горизонтальную прокрутку страницы не трогаем. */
++/** Контейнер списка сообщений: широкий прокручиваемый предок последнего текста страницы;
++ * если у последнего текста таких нет (ответ ещё не показан), — самый длинный широкий
++ * прокручиваемый контейнер страницы. Ширина отсекает узкие боковые списки: список
++ * сообщений занимает большую часть окна. */
++function pickChatBox(tail) {
++  const widthMin = Math.max(280, Math.floor((window.innerWidth || 900) * 0.3));
++  const ancestors = [];
++  if (tail && tail.isConnected) scrollableAncestors(tail, ancestors);
++  const near = ancestors.find((el) => el.clientWidth >= widthMin);
++  if (near) return near;
++  const all = [];
++  findScrollables(all);
++  let best = null;
++  let bestScore = 0;
++  for (const el of all) {
++    if (el.clientWidth < widthMin) continue;
++    const score = el.scrollHeight - el.clientHeight + el.clientHeight;
++    if (score > bestScore) {
++      bestScore = score;
++      best = el;
++    }
++  }
++  return best;
++}
++
++/** Прижать прокручиваемые контейнеры к низу. Пока пользователь листает сам, прижим
++ * уступает — и возвращается, как только список снова у него на дне. Контейнер
++ * перепоискивается, если пропал из разметки или давно не проверялся: сайт может
++ * пересобрать страницу между сообщениями. */
+ function pinBottom(tail) {
++  const now = Date.now();
++  if (!chatBox || !chatBox.isConnected || now - chatBoxAt > 5000) {
++    chatBox = pickChatBox(tail);
++    chatBoxAt = now;
++  }
+   const targets = [];
+   const scroller = document.scrollingElement;
+   if (scroller && scroller.scrollHeight - scroller.clientHeight > 40) targets.push(scroller);
+-  if (tail && tail.isConnected) scrollableAncestors(tail, targets);
++  if (chatBox && chatBox.isConnected && !targets.includes(chatBox)) targets.push(chatBox);
+   for (const el of targets) {
++    if (userHoldsScroll) {
++      if (el.scrollHeight - el.scrollTop - el.clientHeight <= 8) userHoldsScroll = false; // сам вернулся к концу
++      else continue;
++    }
+     const bottom = el.scrollHeight - el.clientHeight;
+-    if (el.scrollTop < bottom - 4) el.scrollTop = bottom;
++    if (el.scrollTop < bottom - 4) {
++      el.scrollTop = bottom;
++      if (el.scrollTop < bottom - 4) {
++        // Контейнер не поддался прямой прокрутке: сайт листает виртуальными списками
++        // через события. Просим прокрутку колёсиком — событие не доверенное, ничего
++        // не отменяет и повтором не становится: прямой прокрутки не было.
++        try {
++          el.dispatchEvent(new WheelEvent('wheel', { deltaY: bottom - el.scrollTop, bubbles: true, cancelable: true }));
++        } catch {
++          // старый движок без WheelEvent — обойдёмся прямой прокруткой
++        }
++      }
++    }
+   }
+ }
+ 
+@@ -1153,6 +1268,9 @@ const OPS = {
+     anchorLostPosted = false;
+     noblockPosted = false;
+     truncatedPosted = false;
++    chatBox = null;
++    chatBoxAt = 0;
++    userHoldsScroll = false;
+     pendingBefore = null;
+     pendingKeys = null;
+     return { ok: true, armed: true };
+@@ -1439,6 +1557,11 @@ function start() {
+     else scheduleScan();
+   });
+   observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
++  // Желание листать наблюдается на просмотре: события не перехватываются и не
++  // отменяются, прокрутка и выделение на странице работают как работали.
++  document.addEventListener('wheel', onScrollIntent, { passive: true, capture: true });
++  document.addEventListener('touchstart', onScrollIntent, { passive: true, capture: true });
++  document.addEventListener('keydown', onScrollIntent, true);
+   document.addEventListener('focusin', (event) => {
+     if (isEditable(event.target)) lastFocused = event.target;
+   }, true);
+diff --git a/web/agent/agent.src.js b/web/agent/agent.src.js
+index 94643e8..3b22be4 100644
+--- a/web/agent/agent.src.js
++++ b/web/agent/agent.src.js
+@@ -99,6 +99,7 @@ const strip = (text) => String(text == null ? '' : text).replace(/[\s\u00a0\u200
+ 
+ let composer = null;
+ let lastFocused = null;
++const shadowHosts = []; // элементы с открытым shadow root из последнего сбора текста
+ 
+ /** Весь текст страницы по порядку, кроме поля ввода, сценариев и кнопок. */
+ function collectText() {
+@@ -106,6 +107,7 @@ function collectText() {
+   const nodes = [];
+   const starts = [];
+   let length = 0;
++  shadowHosts.length = 0;
+   const push = (text, node) => {
+     if (!text) return;
+     if (node) {
+@@ -139,7 +141,10 @@ function collectText() {
+       if (SKIP_TAGS.has(tag) || child === composer || child.isContentEditable) continue;
+       const boundary = BLOCK_TAGS.has(tag);
+       if (boundary) push('\n', null);
+-      if (child.shadowRoot) walk(child.shadowRoot);
++      if (child.shadowRoot) {
++        shadowHosts.push(child);
++        walk(child.shadowRoot);
++      }
+       walk(child);
+       if (boundary) push('\n', null);
+     }
+@@ -442,6 +447,9 @@ function noteComposer() {
+       anchorLostPosted = false;
+       noblockPosted = false;
+       truncatedPosted = false;
++      chatBox = null;
++      chatBoxAt = 0;
++      userHoldsScroll = false;
+     }
+     pendingBefore = null;
+     pendingKeys = null;
+@@ -893,32 +901,139 @@ function scheduleEndCheck() {
+ // Длинный ответ растёт вниз. На сайтах с ленивым показом в разметке живёт только то,
+ // что попало в кадр: пока страница не долистана до низа, свежего текста на ней нет
+ // вовсе, и приём ответа стоит — перезагрузка вкладки тут не помогает. Поэтому пока
+-// ждём ответ, при каждом осмотре страницы прижимаем к низу прокручиваемые контейнеры
+-// вокруг последнего текста и сам прокручиваемый документ: растущий ответ не уезжает
+-// за нижнюю границу, а ленивые сайты держат свежий текст в разметке.
++// ждём ответ, прижимаем к низу контейнер списка сообщений и сам прокручиваемый
++// документ: растущий ответ не уезжает за нижнюю границу, а ленивые сайты держат
++// свежий текст в разметке.
++//
++// Контейнер разговора ищется, а не берётся «где придётся»: сначала прокручиваемые
++// предки последнего текста страницы; но когда новый ответ ещё не показан (ленивый
++// список), последним узлом разметки стоит что-то служебное — поле ввода, подвал, —
++// и у него списка сообщений среди предков нет. Тогда берётся самый длинный крупный
++// прокручиваемый контейнер страницы: у длинного разговора самая длинная прокрутка,
++// «появление полосы прокрутки» — и есть примета списка сообщений.
++//
++// Пользователь автопрокрутке не помеха: колёсико вверх, палец на списке, PageUp или
++// стрелка вверх — и прижим молчит, пока он сам не вернётся к концу списка или не
++// уйдёт новое сообщение. Мышь ничем не перехватывается: события слушаются на просмотр
++// (passive) и ничего не отменяют — прокрутка страницы работает как работала.
++
++let chatBox = null;          // найденный контейнер списка сообщений
++let chatBoxAt = 0;           // когда контейнер искали в последний раз
++let userHoldsScroll = false; // пользователь листает сам — автопрокрутка уступает
++
++/** Наблюдение за желанием листать. Только просмотр событий: ничего не перехватывается
++ * и не отменяется, прокрутка и выделение работают как работали. */
++function onScrollIntent(event) {
++  if (event.type === 'wheel') {
++    if (event.deltaY < 0) userHoldsScroll = true; // колёсико вверх — читает историю
++    return;
++  }
++  if (event.type === 'touchstart') { userHoldsScroll = true; return; }
++  if (event.type === 'keydown' && (event.key === 'PageUp' || event.key === 'ArrowUp' || event.key === 'Home')) userHoldsScroll = true;
++}
+ 
+ /** Прокручиваемые предки узла: вертикальная прокрутка включена, содержимое не влезает,
+- * контейнер достаточно высок, чтобы быть списком сообщений, а не выпадающим меню. */
++ * контейнер достаточно высок, чтобы быть списком сообщений, а не выпадающим меню.
++ * Через границу shadow root подъём продолжается на его host-элемент: разговор может
++ * жить внутри веб-компонента. */
+ function scrollableAncestors(node, out) {
+   let el = node && node.nodeType === 1 ? node : node && node.parentElement;
+-  for (let depth = 0; el && depth < 24 && el !== document.body; depth += 1) {
++  for (let depth = 0; el && depth < 30; depth += 1) {
+     let overflow = '';
+     try { overflow = getComputedStyle(el).overflowY; } catch { break; }
+-    if (/(auto|scroll)/.test(overflow) && el.scrollHeight - el.clientHeight > 40 && el.clientHeight > 60) out.push(el);
+-    el = el.parentElement;
++    if (/(auto|scroll|overlay)/.test(overflow) && el.scrollHeight - el.clientHeight > 40 && el.clientHeight > 60) out.push(el);
++    const parent = el.parentElement;
++    if (parent) {
++      el = parent;
++      continue;
++    }
++    const root = el.getRootNode();
++    el = root && root !== document && root.host ? root.host : null;
++  }
++}
++
++/** Прокручиваемые контейнеры страницы: обходятся типовые контейнеры (списки сообщений
++ * живут в div, section, main), а также открытые shadow roots веб-компонентов, собранные
++ * при последнем сборе текста. Дешёвая проверка размеров отсеивает почти всё, дорогой
++ * getComputedStyle достаётся немногим. */
++function findScrollables(out) {
++  const inspect = (root) => {
++    const nodes = root.querySelectorAll('div, section, main, article, ul, ol, aside, nav');
++    for (const el of nodes) {
++      if (el.scrollHeight - el.clientHeight <= 40 || el.clientHeight <= 60) continue;
++      let overflow = '';
++      try { overflow = getComputedStyle(el).overflowY; } catch { continue; }
++      if (/(auto|scroll|overlay)/.test(overflow)) {
++        out.push(el);
++        if (out.length >= 12) return;
++      }
++    }
++  };
++  inspect(document);
++  for (const host of shadowHosts) {
++    if (out.length >= 12) break;
++    if (host.shadowRoot) inspect(host.shadowRoot);
++  }
++}
++
++/** Контейнер списка сообщений: широкий прокручиваемый предок последнего текста страницы;
++ * если у последнего текста таких нет (ответ ещё не показан), — самый длинный широкий
++ * прокручиваемый контейнер страницы. Ширина отсекает узкие боковые списки: список
++ * сообщений занимает большую часть окна. */
++function pickChatBox(tail) {
++  const widthMin = Math.max(280, Math.floor((window.innerWidth || 900) * 0.3));
++  const ancestors = [];
++  if (tail && tail.isConnected) scrollableAncestors(tail, ancestors);
++  const near = ancestors.find((el) => el.clientWidth >= widthMin);
++  if (near) return near;
++  const all = [];
++  findScrollables(all);
++  let best = null;
++  let bestScore = 0;
++  for (const el of all) {
++    if (el.clientWidth < widthMin) continue;
++    const score = el.scrollHeight - el.clientHeight + el.clientHeight;
++    if (score > bestScore) {
++      bestScore = score;
++      best = el;
++    }
+   }
++  return best;
+ }
+ 
+-/** Прижать прокручиваемые контейнеры к низу: последний текст страницы должен стоять
+- * в кадре. Только вертикаль: горизонтальную прокрутку страницы не трогаем. */
++/** Прижать прокручиваемые контейнеры к низу. Пока пользователь листает сам, прижим
++ * уступает — и возвращается, как только список снова у него на дне. Контейнер
++ * перепоискивается, если пропал из разметки или давно не проверялся: сайт может
++ * пересобрать страницу между сообщениями. */
+ function pinBottom(tail) {
++  const now = Date.now();
++  if (!chatBox || !chatBox.isConnected || now - chatBoxAt > 5000) {
++    chatBox = pickChatBox(tail);
++    chatBoxAt = now;
++  }
+   const targets = [];
+   const scroller = document.scrollingElement;
+   if (scroller && scroller.scrollHeight - scroller.clientHeight > 40) targets.push(scroller);
+-  if (tail && tail.isConnected) scrollableAncestors(tail, targets);
++  if (chatBox && chatBox.isConnected && !targets.includes(chatBox)) targets.push(chatBox);
+   for (const el of targets) {
++    if (userHoldsScroll) {
++      if (el.scrollHeight - el.scrollTop - el.clientHeight <= 8) userHoldsScroll = false; // сам вернулся к концу
++      else continue;
++    }
+     const bottom = el.scrollHeight - el.clientHeight;
+-    if (el.scrollTop < bottom - 4) el.scrollTop = bottom;
++    if (el.scrollTop < bottom - 4) {
++      el.scrollTop = bottom;
++      if (el.scrollTop < bottom - 4) {
++        // Контейнер не поддался прямой прокрутке: сайт листает виртуальными списками
++        // через события. Просим прокрутку колёсиком — событие не доверенное, ничего
++        // не отменяет и повтором не становится: прямой прокрутки не было.
++        try {
++          el.dispatchEvent(new WheelEvent('wheel', { deltaY: bottom - el.scrollTop, bubbles: true, cancelable: true }));
++        } catch {
++          // старый движок без WheelEvent — обойдёмся прямой прокруткой
++        }
++      }
++    }
+   }
+ }
+ 
+@@ -1062,6 +1177,9 @@ const OPS = {
+     anchorLostPosted = false;
+     noblockPosted = false;
+     truncatedPosted = false;
++    chatBox = null;
++    chatBoxAt = 0;
++    userHoldsScroll = false;
+     pendingBefore = null;
+     pendingKeys = null;
+     return { ok: true, armed: true };
+@@ -1348,6 +1466,11 @@ function start() {
+     else scheduleScan();
+   });
+   observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
++  // Желание листать наблюдается на просмотре: события не перехватываются и не
++  // отменяются, прокрутка и выделение на странице работают как работали.
++  document.addEventListener('wheel', onScrollIntent, { passive: true, capture: true });
++  document.addEventListener('touchstart', onScrollIntent, { passive: true, capture: true });
++  document.addEventListener('keydown', onScrollIntent, true);
+   document.addEventListener('focusin', (event) => {
+     if (isEditable(event.target)) lastFocused = event.target;
+   }, true);
