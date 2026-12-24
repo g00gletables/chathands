@@ -34,11 +34,11 @@ function extractFn(name) {
   return source;
 }
 
-const names = ['hashText', 'blockKey', 'lastMarkerLine', 'scanReply', 'hasOpenReply', 'markerGate', 'noBlockDue', 'truncationDue'];
+const names = ['hashText', 'blockKey', 'lastMarkerLine', 'scanReply', 'hasOpenReply', 'markerGate', 'noBlockDue', 'truncationDue', 'commandIdOf', 'anchorIdOk', 'anchorAcceptDue'];
 const fn = new Function(
   `${names.map(extractFn).join('\n')}; return { ${names.join(', ')} };`,
 )();
-const { scanReply, blockKey, hasOpenReply, markerGate, noBlockDue, truncationDue } = fn;
+const { scanReply, blockKey, hasOpenReply, markerGate, noBlockDue, truncationDue, commandIdOf, anchorIdOk, anchorAcceptDue } = fn;
 
 const promptFull = [
   'ChatHands ведёт между тобой и второй моделью последовательный диалог. Это обычное сообщение, не команда для компьютера.',
@@ -127,4 +127,30 @@ test('truncationDue: оборванный блок признаётся у не 
   assert.equal(truncationDue(true, true, false, 12000, 12000, false), false, 'ждём ответ: обрыв покажет плашка тишины, не это');
   assert.equal(truncationDue(false, false, false, 12000, 12000, false), false, 'блоков на странице нет');
   assert.equal(truncationDue(false, true, false, 12000, 12000, true), false, 'уже предупреждено — не повторяем');
+});
+
+test('commandIdOf: номер команды извлекается из JSON блока, отсутствует или не число — NaN', () => {
+  assert.equal(commandIdOf('@@PC {"id":"65662","steps":[["fs.write","x.txt","текст"]]}'), 65662);
+  assert.equal(commandIdOf('@@PC {"id":7,"steps":[]}'), 7, 'число без кавычек тоже признаётся');
+  assert.equal(commandIdOf('@@PC {"id":" 42 ","steps":[]}'), 42, 'пробелы вокруг номера сайт может добавить при показе');
+  assert.equal(commandIdOf('@@PC {"steps":[]}'), NaN, 'номера нет');
+  assert.equal(commandIdOf('@@PC {"id":"двенадцать"}'), NaN, 'не числовой номер не годен');
+  assert.equal(commandIdOf(null), NaN, 'пустой блок');
+});
+
+test('anchorIdOk: без пола решает снимок страницы; с полом блоки прошлых сессий не годны', () => {
+  assert.equal(anchorIdOk(65662, 0), true, 'пол неизвестен — годен любой (решает снимок)');
+  assert.equal(anchorIdOk(NaN, 0), true, 'пол неизвестен — годен и блок без номера');
+  assert.equal(anchorIdOk(66001, 66000), true, 'текущая сессия нумерации');
+  assert.equal(anchorIdOk(66000, 66000), true, 'ровно стартовый номер — уже годен');
+  assert.equal(anchorIdOk(65662, 66000), false, 'номер ниже стартового — прошлые сессии не принимаются');
+  assert.equal(anchorIdOk(NaN, 66000), false, 'без номера при известном поле — не годен');
+});
+
+test('anchorAcceptDue: якорь судит только ждущего, видевшего занятость, с готовой кнопкой и не сработавший', () => {
+  assert.equal(anchorAcceptDue(true, true, true, false), true);
+  assert.equal(anchorAcceptDue(false, true, true, false), false, 'ответа не ждём');
+  assert.equal(anchorAcceptDue(true, false, true, false), false, 'занятость не видели: сразу после отправки кнопка ещё «готова»');
+  assert.equal(anchorAcceptDue(true, true, false, false), false, 'кнопка не вернулась к готовности');
+  assert.equal(anchorAcceptDue(true, true, true, true), false, 'в этом ожидании якорь уже срабатывал');
 });

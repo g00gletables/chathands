@@ -71,6 +71,7 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
   };
   const memory = createMemory();
   let blockStart = 0; // стартовый номер нумерации блоков: каждая инструкция выдаёт модельке новую тысячу (start + 1000)
+  let sessionStartId = 0; // стартовый номер последней отправленной инструкции: страница по нему отличает блоки текущего обмена от прошлых (якорный приём)
   let replyToken = ''; // токен конца ответа: модель завершает ответ строкой @@END(токен), выдаётся с инструкцией
   let lastSentText = ''; // последнее отправленное сообщение (не результат) — для авто-повтора при «тихом переезде»
   const conversationTabUrls = new Map();
@@ -187,13 +188,13 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
       // Быстрая проверка: страница открыта вставкой адреса, подключение не выбрано.
       // Пустые селекторы = встроенное поведение сценария страницы (автопоиск поля,
       // кнопки и ответов), но сессионные скрытия и якорь доезжают до страницы.
-      host.call('chat.post', JSON.stringify({ t: 'cfg', quietMs: PROFILE_DEFAULTS.quietMs, inputSel: '', sendSel: '', anchorSel, outputSel: '', hideSelectors, endMark: replyToken ? `@@END(${replyToken})` : '', endMarkRequired: Boolean(replyToken) })).catch(() => {});
+      host.call('chat.post', JSON.stringify({ t: 'cfg', quietMs: PROFILE_DEFAULTS.quietMs, inputSel: '', sendSel: '', anchorSel, outputSel: '', hideSelectors, startId: sessionStartId, endMark: replyToken ? `@@END(${replyToken})` : '', endMarkRequired: Boolean(replyToken) })).catch(() => {});
       return;
     }
     // Маркер конца ответа один для всех режимов: с инструкцией — персональный с кодом
     // (тогда без него ответ не считается готовым), без неё — общий @@END (только
     // ускоритель: модель, которой его не заказывали, вправе его не писать).
-    host.call('chat.post', JSON.stringify({ t: 'cfg', quietMs: current.quietMs, inputSel: current.inputSel, sendSel: current.sendSel, anchorSel, outputSel: current.outputSel, hideSelectors, endMark: replyToken ? `@@END(${replyToken})` : '@@END', endMarkRequired: Boolean(replyToken) })).catch(() => {});
+    host.call('chat.post', JSON.stringify({ t: 'cfg', quietMs: current.quietMs, inputSel: current.inputSel, sendSel: current.sendSel, anchorSel, outputSel: current.outputSel, hideSelectors, startId: sessionStartId, endMark: replyToken ? `@@END(${replyToken})` : '@@END', endMarkRequired: Boolean(replyToken) })).catch(() => {});
   }
 
   /** Полный список скрываемых элементов для страницы: сессионный (быстрая проверка) плюс
@@ -371,7 +372,10 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     pageKeys.set(key, occurrence);
 
     const armed = armedAt > 0 && now() - armedAt <= ARM_TTL;
-    const fresh = armed && item.after === true;
+    // Свежесть: обычный путь — «после приметы» (after); путь якоря — страница объявила
+    // готовность кнопкой отправки, примета потеряна, а свежесть подтвердили снимок
+    // страницы и нумерация инструкции (Раунд 52).
+    const fresh = armed && (item.after === true || item.anchor === true);
     // Два ключа: точного содержимого и без пробельных знаков. Сайт при перерисовке
     // (подсветка синтаксиса, виртуальный список) может чуть менять пробелы — дедупликация
     // не должна от этого зависеть: выполненный блок второй раз не выполняется.
@@ -407,6 +411,13 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
       // Блок принят без маркера конца (простоял на странице без изменений — Раунд 49).
       // Не ошибка, но в журнал: если модель массово перестала писать маркер, это видно.
       journal(`блок ${entry.id || '?'}: принят без маркера конца — текст блока простоял на странице неизменным`);
+    }
+
+    if (item.anchor === true && item.after !== true) {
+      // Принят по кнопке-якорю (Раунд 52): сайт показал готовность — кнопка отправки
+      // вернулась при пустом поле, — текстовая примета потеряна, и свежесть подтвердили
+      // снимок страницы на момент отправки и нумерация инструкции.
+      journal(`блок ${entry.id || '?'}: принят по якорю генерации — кнопка отправки вернулась к готовности`);
     }
 
     if (item.own === true || ownKeys.has(loose)) {
@@ -807,7 +818,7 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
       // некоторых сайтах (например, Gemini) поле опустевает позже четырёх секунд —
       // вооружаем ожидание ответа со стороны панели; если страница уже успела —
       // это поручение ничего не меняет.
-      agent('armSent', { text }).catch(() => {});
+      agent('armSent', { text, startId: sessionStartId }).catch(() => {});
       if (!isResult) {
         lastSentText = text; // пригодится, если страница сменит разговор без перезагрузки
         manualSends += 1; // своё сообщение ушло: карточки подтверждения, появившиеся раньше, устарели
@@ -860,7 +871,7 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     fieldWatchSeq += 1; // наблюдатель поля больше не нужен
     if (outcome.sent) {
       // Страница может опоздать с собственным «сообщение ушло» — вооружаем ожидание ответа.
-      agent('armSent', {}).catch(() => {});
+      agent('armSent', { startId: sessionStartId }).catch(() => {});
       journal('дописанный текст отправлен в чат');
     } else {
       notice('warn', 'Текст дописан в поле чата, но отправить не удалось — отправьте его сами.');
@@ -895,6 +906,7 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
       // новые блоки «1» и «2» больше не совпадают по содержимому с выполненными ранее
       // (память дубликатов постоянна, ключ — точное содержимое блока вместе с id).
       blockStart += 1000;
+      sessionStartId = blockStart; // страница узнает пол нумерации вместе с конфигом и с armSent
       saveMemorySoon();
       startId = blockStart;
       // Новый токен конца ответа на каждую инструкцию: маркеры прошлых сессий на той

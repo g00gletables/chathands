@@ -377,6 +377,44 @@ test('блок без маркера конца (grace) выполняется �
   }
 });
 
+test('блок, принятый по якорю генерации, выполняется как свежий ответ (Раунд 52)', async () => {
+  const t = await createRig({ mode: 'auto' });
+  try {
+    t.chat.hello();
+    t.chat.userSends();
+    // Примета потеряна (сайт переформатировал наше сообщение, after: false),
+    // но страница объявила готовность кнопкой отправки — свежесть подтверждена.
+    t.chat.blocks({ text: block(66001, [['fs.write', 'якорь.txt', 'работает']]), own: false, after: false, anchor: true });
+    t.chat.quiet();
+    await settle();
+    assert.equal(t.entry(66001).status, 'done', 'якорный блок выполняется как свежий ответ');
+    assert.equal(readFileSync(file(t, 'якорь.txt'), 'utf8'), 'работает');
+    assert.ok(t.engine.state.journal.some((line) => line.includes('принят по якорю генерации')), 'случай виден в журнале');
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('якорная отметка не спасает блок вне ожидания ответа и свой блок (Раунд 52)', async () => {
+  const t = await createRig({ mode: 'auto' });
+  try {
+    t.chat.hello();
+    // Панель не вооружена: «якорь» от страницы не делает блок свежим ответом.
+    t.chat.blocks({ text: block(66002, [['fs.write', 'не-сейчас.txt', 'нет']]), own: false, after: false, anchor: true });
+    await settle();
+    assert.equal(t.entry(66002).status, 'history');
+    assert.equal(existsSync(file(t, 'не-сейчас.txt')), false);
+    // Теперь ждём ответа, но блок — из сообщения пользователя: свой не выполняется.
+    t.chat.userSends();
+    t.chat.blocks({ text: block(66003, [['fs.write', 'мой.txt', 'нет']]), own: true, after: false, anchor: true });
+    await settle();
+    assert.equal(t.entry(66003).status, 'own');
+    assert.equal(existsSync(file(t, 'мой.txt')), false);
+  } finally {
+    t.cleanup();
+  }
+});
+
 test('сами не выполняются: блок пользователя, старый блок, повтор', async () => {
   const t = await createRig({ mode: 'auto' });
   try {

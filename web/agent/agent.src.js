@@ -391,6 +391,10 @@ let anchorLostPosted = false; // предупреждение о пропаже 
 let noblockPosted = false; // предупреждение «страница молчит без блоков» уже отправлено
 let truncatedPosted = false; // предупреждение «блок на странице оборван» уже отправлено
 let lastTail = null; // последний текстовый узел страницы: вокруг него прижимается прокрутка
+let sessionFloor = 0; // стартовый номер нумерации блоков текущей инструкции (от панели): ниже — прошлое
+let genBusySeenAt = 0; // когда в последний раз видели занятость: генерация или неготовая кнопка-якорь
+let anchorDone = false; // кнопка-якорь объявила ответ готовым в этом ожидании
+let anchorCheckedAt = 0; // когда кнопку-якорь проверяли в последний раз (троттлинг проверки)
 
 // Примета отправленного сообщения, по которой его можно узнать на странице: первые
 // несколько слов подряд (буквы и цифры сайт при показе не меняет, в отличие от разметки).
@@ -447,6 +451,8 @@ function noteComposer() {
       anchorLostPosted = false;
       noblockPosted = false;
       truncatedPosted = false;
+      genBusySeenAt = 0; // приметы занятости нового ожидания считаются заново
+      anchorDone = false;
       chatBox = null;
       chatBoxAt = 0;
       userHoldsScroll = false;
@@ -568,7 +574,7 @@ function scan() {
   // Исключения — застой: мёртвая страница выдаёт блоки как есть (путь «ответ оборван
   // без маркера»), и простой полного блока дольше MARKER_GRACE_MS: договор «@@END(код)»
   // модели нарушают, а живая страница не даёт спасти обмен по неподвижности.
-  const sealed = replySealed(page, found, anchorEnd) || Date.now() - lastActivityAt >= STALL_MS;
+  const sealed = replySealed(page, found, anchorEnd) || Date.now() - lastActivityAt >= STALL_MS || anchorDone;
   // Примета отправленного сообщения потеряна: сайт свернул или удалил наше сообщение.
   // Молчать нельзя — панель должна знать, что свежесть ответа теперь не определить.
   if (armed && anchor && anchorEnd < 0) {
@@ -600,7 +606,11 @@ function scan() {
     counts.set(key, count);
     if (count > (reported.get(key) || 0) && fresh.length < 50) {
       reported.set(key, count);
-      fresh.push({ text: block.json, n: count, own: typed.has(looseKey(block.json)), after: isAfter(block), grace: gate.grace });
+      // Свежесть: обычный путь — позиция ниже приметы; путь якоря — снимок ключей и
+      // нумерация инструкции (примета потеряна, но кнопка объявила готовность).
+      const live = isAfter(block);
+      const viaAnchor = !live && anchorAfter(block);
+      fresh.push({ text: block.json, n: count, own: typed.has(looseKey(block.json)), after: live || viaAnchor, anchor: viaAnchor ? true : undefined, grace: gate.grace });
     }
   }
   if (fresh.length) post({ t: 'blocks', list: fresh });
@@ -651,6 +661,32 @@ function noBlockDue(waiting, hasMark, stillMs, limitMs, posted) {
  * появится: сайт свернул или обрезал ответ. Чистая функция: проверяется юнит-тестами. */
 function truncationDue(waiting, hasMark, lastComplete, stillMs, limitMs, posted) {
   return waiting === false && hasMark === true && lastComplete === false && stillMs >= limitMs && !posted;
+}
+
+/** Номер команды внутри JSON блока: поле «id» (число или строка-число). NaN — номера
+ * нет или он не числовой. Ищется в начале JSON: образец формата в инструкции сам
+ * блоком не является, а сравнение с полем далёких участков текста не нужно. */
+function commandIdOf(json) {
+  const match = /"id"\s*:\s*("(?:[^"\\]|\\.){0,40}"|\d{1,20})/.exec(String(json == null ? '' : json).slice(0, 2000));
+  if (!match) return NaN;
+  try { return Number(JSON.parse(match[1])); } catch { return NaN; }
+}
+
+/** Годен ли блок для приёма по якорю: стартовый номер текущей инструкции неизвестен
+ * (floor = 0) — решает снимок страницы на момент отправки; известен — блоки прошлых
+ * сессий (номер ниже стартового) не принимаются, как бы сайт ни переставил разговор
+ * и ни потерял текстовую примету. NaN (номера нет) при известном полу — не годен. */
+function anchorIdOk(id, floor) {
+  if (!(floor > 0)) return true;
+  return Number.isInteger(id) && id >= floor;
+}
+
+/** Решение «якорь объявил ответ готовым»: ждём ответ (waiting), занятость уже видели
+ * (busySeen — генерация или неготовая кнопка-якорь), кнопка вернулась к готовности
+ * при пустом поле (idle), и в этом ожидании якорь ещё не срабатывал (done). Чистая
+ * функция: проверяется юнит-тестами из собранного бандла (см. tests/unit/reply.test.mjs). */
+function anchorAcceptDue(waiting, busySeen, idle, done) {
+  return waiting === true && busySeen === true && idle === true && done === false;
 }
 
 /** Позиция в сплошном (strip) тексте, ниже которой начинается свежий ответ ИИ: конец
@@ -868,6 +904,7 @@ function onActivity() {
   clearTimeout(quietTimer);
   quietTimer = setTimeout(onQuiet, cfg.quietMs);
   scheduleEndCheck();
+  checkAnchorReception(); // смена примет (кнопка «стоп» сменилась «отправить») — главный сигнал приёма
   scheduleScan();
 }
 
@@ -894,6 +931,59 @@ function scheduleEndCheck() {
     clearTimeout(quietTimer);
     onQuiet();
   }, 150);
+}
+
+// ───────────── приём по якорю ─────────────
+
+// Кнопка-якорь — универсальная примета готовности страницы: пока модель отвечает,
+// кнопка отправки спрятана, неактивна или заменена кнопкой «остановить»; когда ответ
+// готов, она возвращается при пустом поле. Сайты меняют разметку и селекторы, но само
+// это поведение держится на всех. Поэтому якорь — главный сигнал приёма: как только
+// занятость сменилась готовностью, страница разбирается немедленно, без ожидания
+// тишины, маркера конца и застойных сроков. Запасные пути (маркер, тишина, застой,
+// милость маркера) работают, только когда якоря нет — кнопку не найти или она не
+// показывает ни занятости, ни готовности.
+// Страховка от ложного срабатывания: занятость должна быть видена хотя бы раз за
+// ожидание — сразу после отправки кнопка ещё «готова», и без этой страховки якорь
+// объявил бы ответ готовым раньше, чем модель начала отвечать. Пользователь за рулём
+// не спрашивается и мышь ничем не перехватывается: пока в поле есть текст, якорь
+// просто не судит (пишет человек, а не сайт).
+
+function anchorElement() {
+  if (cfg.anchorSel) {
+    const picked = queryAll(cfg.anchorSel, document, [])[0];
+    if (picked) return picked;
+  }
+  const composer = findComposer();
+  return composer ? findSendButton(composer).button : null;
+}
+
+/** Свежесть блока по якорю: текста блока не было на странице в момент отправки
+ * (снимок ключей) и номер команды не ниже стартового номера текущей инструкции.
+ * Работает, когда текстовая примета потеряна: сайт переформатировал или свернул
+ * наше сообщение, и «выше или ниже приметы» определить нельзя. */
+function anchorAfter(block) {
+  if (!anchorDone) return false;
+  if (beforeSendKeys.size && beforeSendKeys.has(looseKey(block.json))) return false;
+  return anchorIdOk(commandIdOf(block.json), sessionFloor);
+}
+
+function checkAnchorReception() {
+  const now = Date.now();
+  if (!sentAt || responseSent || anchorDone) return;
+  if (now - anchorCheckedAt < 700) return; // проверка дешёвая, но мутации при печати летят потоком
+  anchorCheckedAt = now;
+  if (now - sentAt < 1500) return; // сразу после отправки кнопка ещё «готова» — не судья
+  if (strip(composerText(findComposer())) !== '') return; // в поле текст: судит не якорь
+  if (OPS.isGenerating().generating) { genBusySeenAt = now; return; }
+  const el = anchorElement();
+  if (el && (!isVisible(el) || isDisabledButton(el))) { genBusySeenAt = now; return; } // занят: кнопка спрятана, сменена или неактивна
+  if (!genBusySeenAt) return; // занятость не видели: якорь не судья
+  if (!el || !isVisible(el) || isDisabledButton(el)) return; // готовой кнопки нет — приём по запасным путям
+  if (anchorAcceptDue(sentAt > 0 && !responseSent, true, true, anchorDone)) {
+    anchorDone = true;
+    scan(); // разбор страницы немедленно: ответ получен, сайт ждёт ввода
+  }
 }
 
 // ───────────── прокрутка при генерации ─────────────
@@ -1177,11 +1267,14 @@ const OPS = {
     anchorLostPosted = false;
     noblockPosted = false;
     truncatedPosted = false;
+    genBusySeenAt = 0; // приметы занятости нового ожидания считаются заново
+    anchorDone = false;
     chatBox = null;
     chatBoxAt = 0;
     userHoldsScroll = false;
     pendingBefore = null;
     pendingKeys = null;
+    if (Number.isFinite(message.startId) && message.startId > 0) sessionFloor = Math.round(message.startId);
     return { ok: true, armed: true };
   },
   pickStart(message) {
@@ -1371,6 +1464,7 @@ function onHostMessage(event) {
     cfg.inputSel = typeof message.inputSel === 'string' ? message.inputSel.slice(0, 300) : '';
     cfg.sendSel = typeof message.sendSel === 'string' ? message.sendSel.slice(0, 300) : '';
     cfg.anchorSel = typeof message.anchorSel === 'string' ? message.anchorSel.slice(0, 300) : '';
+    if (Number.isFinite(message.startId)) sessionFloor = Math.max(0, Math.round(message.startId)); // пол нумерации для якорного приёма
     cfg.outputSel = typeof message.outputSel === 'string' ? message.outputSel.slice(0, 300) : '';
     cfg.hideSelectors = typeof message.hideSelectors === 'string' ? message.hideSelectors.slice(0, 2000) : '';
     cfg.endMark = typeof message.endMark === 'string' ? message.endMark.slice(0, 80) : '';
@@ -1426,6 +1520,7 @@ function heartbeat() {
   if (waiting) {
     lastTail = page.nodes[page.nodes.length - 1] || null;
     pinBottom(lastTail);
+    checkAnchorReception(); // такт проверки якоря для затихшей страницы: мутаций нет, а ответ мог уже готов
     if (noBlockDue(waiting, text.includes(PC_MARK), stillMs, STALL_MS, noblockPosted)) {
       noblockPosted = true;
       post({ t: 'noblock', href: location.href.slice(0, 300) });
