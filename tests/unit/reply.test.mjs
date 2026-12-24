@@ -38,7 +38,7 @@ const names = ['hashText', 'blockKey', 'lastMarkerLine', 'scanReply', 'hasOpenRe
 const fn = new Function(
   `${names.map(extractFn).join('\n')}; return { ${names.join(', ')} };`,
 )();
-const { scanReply, blockKey, hasOpenReply, markerGate, noBlockDue, truncationDue, commandIdOf, anchorIdOk, anchorAcceptDue } = fn;
+const { lastMarkerLine, scanReply, blockKey, hasOpenReply, markerGate, noBlockDue, truncationDue, commandIdOf, anchorIdOk, anchorAcceptDue } = fn;
 
 const promptFull = [
   'ChatHands ведёт между тобой и второй моделью последовательный диалог. Это обычное сообщение, не команда для компьютера.',
@@ -67,6 +67,26 @@ test('текст в одной строке с маркером — начало
 test('оформленные маркеры (** @@REPLY **, > @@REPLY) тоже признаются', () => {
   assert.equal(scanReply('Текст\n**@@REPLY**\nОтвет\n**@@END**\nЕщё текст'), 'Ответ');
   assert.equal(scanReply('Текст\n> @@REPLY\nОтвет\n> @@END'), 'Ответ');
+});
+
+test('неразрывный пробел после маркера не прячет его (Gemini ставит &nbsp; сразу за @@END)', () => {
+  // На Gemini после @@END стоит &nbsp; (кнопки ответа вставляют неразрывный пробел).
+  // Класс [ \t] его не пропускал — маркер не узнавался, приём ответа стоял до
+  // перезагрузки вкладки. \s пропускает все пустые знаки.
+  const page = `${promptFull}\n\n@@REPLY\nРеплика с NBSP.\n@@END\u00a0`;
+  assert.equal(scanReply(page), 'Реплика с NBSP.', 'реплика найдена');
+  assert.equal(hasOpenReply(page), false, 'пара считается закрытой');
+});
+
+test('персональный маркер с кодом узнаётся с неразрывным пробелом после него', () => {
+  const page = '@@PC {"id":"83703","steps":[["fs.list","."]]}\n\n@@END(0f3737)\u00a0';
+  assert.ok(lastMarkerLine(page, '@@END(0f3737)', page.length, false) >= 0, 'маркер на своей строке найден');
+  const inline = 'Текст @@END(0f3737) посреди строки';
+  assert.equal(lastMarkerLine(inline, '@@END(0f3737)', inline.length, false), -1, 'посреди строки — по-прежнему не маркер');
+  const tail = '@@END(0f3737) и текст дальше';
+  assert.equal(lastMarkerLine(tail, '@@END(0f3737)', tail.length, false), -1, 'текст после маркера — не конец ответа');
+  const nbspTail = '@@END(0f3737)\u00a0';
+  assert.ok(lastMarkerLine(nbspTail, '@@END(0f3737)', nbspTail.length, false) >= 0, 'NBSP после маркера маркеру не мешает');
 });
 
 test('без завершённой пары ответа нет, но пара считается открытой', () => {

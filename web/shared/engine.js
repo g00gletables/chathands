@@ -1574,6 +1574,47 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     return true;
   }
 
+  /** Кнопка-якорь из главного меню (подменю под списком подключений): селектор вписан
+   * руками или выбран пикером, пустая строка — якорь убран. Работает сразу (сессия)
+   * и запоминается в подключении; без выбранного подключения — якорь сессии быстрой
+   * проверки. @returns {Promise<boolean>} применён ли селектор. */
+  async function setAnchor(value) {
+    const selector = typeof value === 'string' ? value.trim().slice(0, 300) : '';
+    const current = profile();
+    if (!current) {
+      if (!state.chat.url) {
+        notice('warn', 'Выберите подключение к ИИ или откройте адрес страницы чата (кнопка «Адрес»): якорь должен быть с открытой страницы.');
+        return false;
+      }
+      const rest = { ...state.sessionAnchors };
+      if (selector) rest[''] = selector;
+      else delete rest[''];
+      state.sessionAnchors = rest;
+      configureAgent();
+      notice('info', selector
+        ? `Кнопка-якорь выбрана на сессию быстрой проверки: ${selector}. Чтобы запомнить её за подключением, выберите ИИ в списке сверху и повторите выбор.`
+        : 'Якорь быстрой проверки убран.');
+      emit();
+      return true;
+    }
+    const rest = { ...state.sessionAnchors };
+    if (selector) rest[current.id] = selector;
+    else delete rest[current.id];
+    state.sessionAnchors = rest;
+    emit();
+    try {
+      await saveProfiles(state.profiles.map((p) => (p.id === current.id ? { ...p, anchorSel: selector } : p)));
+    } catch (err) {
+      notice('error', `Не удалось сохранить якорь: ${describeError(err).msg}`);
+      emit();
+      return false;
+    }
+    notice('info', selector
+      ? `Кнопка-якорь выбрана и запомнена: ${selector}`
+      : 'Кнопка-якорь убрана: приём ответа идёт по маркеру конца и общим приметам.');
+    return true;
+  }
+
   /** События хоста. */
   function handleEvent(kind, values) {
     try {
@@ -1676,6 +1717,7 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     setRunPolicy,
     setFullTrust,
     pickAnchor,
+    setAnchor,
     cancelPicker,
     openView,
     focusChat: () => host.call('chat.focus').catch(() => {}),

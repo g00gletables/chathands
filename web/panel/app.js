@@ -11,13 +11,13 @@ const clipMiddle = (text, head = 4000, tail = 2000) => (text.length <= head + ta
 const ANCHOR_HELP = [
   'Кнопка-якорь — это кнопка на странице чата, по которой ChatHands видит, что модель закончила отвечать и ждёт ввода. Это кнопка состояния покоя при ПУСТОМ поле: чаще всего кнопка голосового набора (микрофон), на некоторых сайтах — кнопка отправки. Пока модель отвечает, такой кнопки на месте нет или она не активна.',
   '',
-  'Якорь влияет только на отправку: сначала ChatHands ждёт якорь и, только увидев его, вставляет текст и отправляет. Пока модель пишет, в её поле ничего не попадает — диалог не перебивается. После вставки якорь уже не проверяется: у кнопки этого состояния в поле с текстом другой вид или её нет совсем (микрофон сменяется кнопкой отправки).',
+  'Якорь — главный сигнал приёма ответа: страница сама постоянно проверяет кнопку, и как только та объявила готовность при пустом поле, ответ разбирается немедленно — ищется блок команды с новым номером (номера растут от старта инструкции), и он выполняется. Якорь же и точность отправки: текст вставляется, только когда страница ждёт ввода, поэтому диалог не перебивается.',
   '',
-  'Приём ответов работает без якоря: система следит за страницей и замечает конец ответа по маркеру конца из инструкции и паузе тишины. Якорь — усиление точности отправки: он не даст вставить текст, пока модель ещё отвечает, на сайтах, где генерацию по странице не видно. Если селектор якоря перестал находить кнопку (сайт обновился, переставил разговор), отправка не застревает: проверка просто идёт по общим приметам.',
+  'Если селектор якоря не находит кнопку (сайт обновился, переставил разговор), приём не умирает: судить начинают кнопки у поля ввода (микрофон или отправка при пустом поле), а запасные пути — маркер конца из инструкции, пауза тишины, застой — работают как работали.',
   '',
-  'Как выбрать: откройте настройки (⚙), у нужного подключения нажмите «Изменить» — у поля «Кнопка-якорь» есть своя кнопка: нажмите её и кликните на странице чата кнопку, которая видна и активна, когда поле пусто и модель молчит (голосового набора или отправки). В карточке «Общение двух моделей» у каждого участника есть своя кнопка «Якорь».',
+  'Как выбрать: выберите модель в списке сверху и раскройте подменю «Якорь» (строка под списком, как строка адреса) — нажмите «выбрать» и кликните на странице чата кнопку, которая видна и активна, когда поле пусто и модель молчит (голосового набора или отправки). Селектор можно вписать и руками — Enter запоминает его за подключением. В карточке «Общение двух моделей» у каждого участника есть своя кнопка «Якорь».',
   '',
-  'Якорь сохраняется в настройках подключения насовсем — повторный выбор перезаписывает его (при сбоях просто перевыберите: об этом напоминают и сообщения об ошибках). Действующий селектор виден в самом поле рядом с кнопкой выбора.',
+  'Якорь сохраняется в настройках подключения насовсем — повторный выбор перезаписывает его (при сбоях просто перевыберите: об этом напоминают и сообщения об ошибках). Действующий селектор виден в самом подменю рядом с кнопкой выбора.',
 ].join('\n');
 
 /** Аргументы шага для раздела «подробности». То, что исполняется и запускается, показывается целиком. */
@@ -44,8 +44,9 @@ export function startApp({ engine, root }) {
   const select = (options, current, onChange, extra = {}) => h('select', { onchange: (event) => onChange(event.target.value), ...extra }, options.map(([value, label]) => h('option', { value, text: label, selected: value === current })));
   // Кружочек «?» со справкой: маленькая круглая кнопка, открывающая модальное окно.
   const helpDot = (title, text) => button('?', 'help', () => askInfo(title, text), { class: 'help-dot', title: 'Справка' });
-  const ui = { settings: false, openEntries: new Set(), editing: null, promptIndex: 0, promptDraft: { index: -1, title: '', text: '' }, copied: '', dialogueTopic: '', pickerSeen: 0, urlEdit: false, proxyProblem: '' };
+  const ui = { settings: false, openEntries: new Set(), editing: null, promptIndex: 0, promptDraft: { index: -1, title: '', text: '' }, copied: '', dialogueTopic: '', pickerSeen: 0, urlEdit: false, anchorEdit: false, proxyProblem: '' };
   let urlBox = null; // строка адреса, пока она открыта: «Перейти» берёт текст из неё
+  let anchorBox = null; // подменю якоря, пока оно открыто: Enter запоминает селектор за подключением
 
   // Раздел перерисовывается, только если изменилось то, что он показывает.
   function section(el, signature, build) {
@@ -155,7 +156,10 @@ export function startApp({ engine, root }) {
 
   function paintTop() {
     const chat = state.chat;
-    section(els.top, [state.profiles.map((p) => [p.id, p.name]), state.settings.profileId, chat, state.ready, ui.settings, state.conversation.active, state.picking, ui.urlEdit, state.delivering, state.deliverStep], () => [
+    const selected = state.profiles.find((p) => p.id === state.settings.profileId) ?? null;
+    // Действующий якорь выбранного подключения: сессионный выбор перекрывает запомненный.
+    const anchorSel = (selected && (state.sessionAnchors[selected.id] ?? selected.anchorSel)) || '';
+    section(els.top, [state.profiles.map((p) => [p.id, p.name, p.anchorSel]), state.settings.profileId, chat, state.ready, ui.settings, state.conversation.active, state.picking, ui.urlEdit, ui.anchorEdit, state.delivering, state.deliverStep], () => [
       h('div', { class: 'row' },
         select([['', '— выберите —'], ...state.profiles.map((p) => [p.id, p.name])], state.settings.profileId, (id) => engine.updateSettings({ profileId: id }), { class: 'grow', title: 'Подключение', disabled: state.conversation.active, dataset: { act: 'profile' } }),
         // Скрытие элементов страницы — из шапки, как раньше кнопка якоря: клик по мешающему
@@ -170,6 +174,21 @@ export function startApp({ engine, root }) {
           paintSettings(true);
           render();
         }, { title: 'Настройки', class: ui.settings ? 'pressed' : '' })),
+
+      // Подменю якоря выбранной модели — как строка адреса: раскрывается кнопкой,
+      // селектор виден целиком, выбирается кликом по странице или вписывается руками.
+      // Приём ответов опирается на якорь в первую очередь: он нужен на всех сайтах,
+      // поэтому сидит в главном меню, а не в глубине настроек.
+      selected && ui.anchorEdit
+        ? h('div', { class: 'row' },
+            button('Якорь', 'anchor-edit', () => { ui.anchorEdit = false; render(); }, { class: 'pressed top-fixed', title: 'Скрыть подменю кнопки-якоря', disabled: state.conversation.active }),
+            anchorBox = h('input', { type: 'text', class: 'grow url-input', value: anchorSel, placeholder: 'CSS-селектор кнопки-якоря', name: 'anchor-input', 'aria-label': 'Кнопка-якорь: селектор', title: 'Кнопка состояния покоя при пустом поле (микрофон или отправка): по ней приём видит, что модель ответила и ждёт ввода. Введите селектор и нажмите Enter — он запомнится за подключением; очистите поле и нажмите Enter — якорь убран.', onkeydown: (event) => { if (event.key === 'Enter') { event.preventDefault(); engine.setAnchor(anchorBox.value).then(render); } else if (event.key === 'Escape') { ui.anchorEdit = false; render(); } } }),
+            button('выбрать', 'anchor-pick', () => engine.pickAnchor({ remember: true }), { class: 'secondary top-fixed', title: 'Кликните на странице чата кнопку, видимую и активную при пустом поле, когда модель молчит (микрофон или отправка), — селектор запомнится за подключением. Esc — отмена (в панели или на странице).', disabled: state.conversation.active }))
+        : selected
+          ? h('div', { class: 'row' },
+              button('Якорь', 'anchor-edit', () => { ui.anchorEdit = true; render(); }, { class: 'top-fixed', title: 'Кнопка-якорь для этого подключения — главная примета приёма ответа: кнопка, видимая и активная при пустом поле (микрофон или отправка). Раскрыть подменю: выбрать кликом по странице или вписать селектор.', disabled: state.conversation.active }),
+              h('div', { class: 'url grow', title: anchorSel, text: anchorSel ? `✓ ${anchorSel}` : 'не задан — приём ответа по маркеру конца и общим приметам; раскройте и нажмите «выбрать»' }))
+          : null,
 
       ui.urlEdit
         ? h('div', { class: 'row' },
@@ -524,9 +543,8 @@ export function startApp({ engine, root }) {
         const picked = state.pickerResult;
         ui.pickerSeen = picked.seq;
         if (picked.field === 'hideSelectors') draft.hideSelectors = draft.hideSelectors ? `${draft.hideSelectors}, ${picked.selector}` : picked.selector;
-        else if (picked.field === 'anchorSel') draft.anchorSel = picked.selector;
       }
-      const editorPick = (pickField) => button(pickField === 'anchorSel' && draft.anchorSel ? '✓ Якорь' : 'выбрать', `editor-pick-${pickField}`, () => engine.pickAnchor({ mode: 'editor', field: pickField, url: draft.url, profileId: draft.isNew ? '' : draft.id }), { class: pickField === 'anchorSel' && draft.anchorSel ? 'success' : 'secondary' });
+      const editorPick = (pickField) => button('выбрать', `editor-pick-${pickField}`, () => engine.pickAnchor({ mode: 'editor', field: pickField, url: draft.url, profileId: draft.isNew ? '' : draft.id }), { class: 'secondary' });
       const input = (key, extra = {}) => h('input', { type: 'text', value: String(draft[key] ?? ''), name: key, oninput: (event) => {
         draft[key] = event.target.value;
       }, ...extra });
@@ -551,25 +569,25 @@ export function startApp({ engine, root }) {
           repaint();
         }));
       // Новое подключение — короткая форма: достаточно названия и адреса, тонкие настройки
-      // делаются потом кнопкой «Изменить». У существующего подключения форма полная, без
-      // свёрнутого пункта «Дополнительно»: все поля видны сразу, якорь — рядом со скрытием.
+      // делаются потом кнопкой «Изменить». У существующего подключения форма полная:
+      // все поля видны сразу, скрытие — рядом с кнопкой выбора.
       if (draft.isNew) {
         return h('div', { class: 'editor' },
           field('Название', input('name')),
           field('Адрес сайта чата', input('url', { placeholder: 'https://…' })),
-          h('div', { class: 'hint', text: 'Этого достаточно: поле ввода и кнопка отправки найдутся сами. Остальное — после сохранения: кнопка «Изменить» у подключения откроет полную форму с якорем и скрытием элементов.' }),
+          h('div', { class: 'hint', text: 'Этого достаточно: поле ввода и кнопка отправки найдутся сами. Остальное — после сохранения: кнопка «Изменить» у подключения откроет полную форму со скрытием элементов; якорь — в главном меню, подменю «Якорь» под списком подключений.' }),
           saveRow,
           draft.problem ? h('div', { class: 'step-error', text: draft.problem }) : null);
       }
       return h('div', { class: 'editor' },
         field('Название', input('name')),
         field('Адрес сайта чата', input('url', { placeholder: 'https://…' })),
-        // Скрытие элементов («наш uBlock») и якорь стоят рядом — оба выбираются кликом
-        // по странице чата, у обоих кнопка выбора прикреплена к полю.
+        // Скрытие элементов («наш uBlock») выбирается кликом по странице чата — кнопка
+        // выбора прикреплена к полю. Якорь теперь в главном меню: подменю «Якорь» под
+        // списком подключений, там он на виду у каждой модели.
         field('Скрывать элементы (CSS-селекторы)', h('div', { class: 'field-inline' }, input('hideSelectors'), editorPick('hideSelectors')), 'Несколько селекторов через запятую, в одну строку; применяется только к этому подключению. Кнопка «выбрать» дописывает селектор элемента, кликнутого на странице чата: динамические части класса отсекаются, остаётся стабильная. Тот же выбор есть в шапке панели — кнопка «Скрыть».'),
-        // Якорь — усиление точности отправки: приём ответа работает и без него (маркер
-        // конца). Селектор можно вписать и руками.
-        field('Кнопка-якорь (усиление точности отправки)', h('div', { class: 'field-inline' }, input('anchorSel'), editorPick('anchorSel')), 'Текст вставляется и отправляется, только когда кнопка-якорь видна при пустом поле — модель ответила и ждёт ввода; если же селектор якоря не находит кнопку (сайт обновился), отправка идёт по общим приметам, без застревания. Приём ответов работает и без якоря. Нажмите «выбрать» и кликните на странице чата кнопку, видимую и активную при пустом поле, когда модель молчит; генерируемые части класса отсекаются автоматически.'),
+        // Якорь переехал в главное меню: подменю «Якорь» под списком подключений — там он
+        // на виду у каждой модели, а приём ответов опирается на него в первую очередь.
         field('Селектор поля ввода', input('inputSel'), 'Пусто — поле ищется автоматически.'),
         field('CSS-селектор ответов ИИ', input('outputSel'), 'Для режимов «Общение» и «Совет»: укажите элементы с текстом ответа.'),
         field('Как вставлять текст', pick('insert', [['cdp', 'как набор с клавиатуры (средствами браузера)'], ['dom', 'прямой записью в поле']])),

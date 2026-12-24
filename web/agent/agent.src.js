@@ -821,12 +821,14 @@ function onQuiet() {
 }
 
 // Позиция последнего вхождения маркера до предела, стоящего в начале строки
-// (перед ним — только пробелы и оформление вроде ** или >). Для маркера начала
+// (перед ним — только пустые знаки и оформление вроде ** или >). Для маркера начала
 // реплики (tail = true) текст после маркера в той же строке разрешён — это начало
-// реплики («@@REPLY Привет»); для закрывающего маркера после него — только пробелы
-// и оформление. Маркеры посреди строки (наша строка-инструкция «… — @@REPLY,
+// реплики («@@REPLY Привет»); для закрывающего маркера после него — только пустые
+// знаки и оформление. Маркеры посреди строки (наша строка-инструкция «… — @@REPLY,
 // последняя — @@END. …») так не выглядят и потому автоматически пропускаются.
-// -1 — не найдено.
+// Пустые знаки — \s, а не [ \t]: сайты вставляют после маркера неразрывный пробел
+// (Gemini ставит &nbsp; сразу за @@END, и с классом [ \t] маркер не узнавался — приём
+// ответа стоял до перезагрузки вкладки). -1 — не найдено.
 function lastMarkerLine(text, marker, limit, tail) {
   for (;;) {
     const at = text.lastIndexOf(marker, limit - 1);
@@ -834,9 +836,10 @@ function lastMarkerLine(text, marker, limit, tail) {
     const lineStart = text.lastIndexOf('\n', at) + 1;
     const lineEndAt = text.indexOf('\n', at);
     const line = text.slice(lineStart, lineEndAt < 0 ? text.length : lineEndAt);
-    if (/^[ \t>*_`~#-]*$/.test(line.slice(0, at - lineStart))
-      && (tail || /^[ \t>*_`~#-]*$/.test(line.slice(at - lineStart + marker.length)))) return at;
+    if (/^[\s>*_`~#-]*$/.test(line.slice(0, at - lineStart))
+      && (tail || /^[\s>*_`~#-]*$/.test(line.slice(at - lineStart + marker.length)))) return at;
     limit = at;
+    if (!limit) return -1; // маркер стоит в самом начале текста и строкой не признан — раньше искать нечего
   }
 }
 
@@ -860,7 +863,8 @@ function scanReply(text) {
     const lineEndAt = text.indexOf('\n', at);
     const line = text.slice(lineStart, lineEndAt < 0 ? text.length : lineEndAt);
     if (line.includes('@@END')) { probe = at; continue; } // оба маркера в одной строке
-    const head = line.slice(at - lineStart + 7).replace(/[ \t>*_`~#-]+$/, '');
+    if (!probe) return ''; // и то и другое в первой же строке — до неё годной пары нет
+    const head = line.slice(at - lineStart + 7).replace(/[\s>*_`~#-]+$/, '');
     const endLineStart = text.lastIndexOf('\n', endAt) + 1;
     const body = (head ? `${head}\n` : '') + text.slice(lineEndAt < 0 ? text.length : lineEndAt + 1, endLineStart);
     return body.trim().slice(0, 100000);
@@ -879,8 +883,11 @@ function hasOpenReply(text) {
     const lineStart = text.lastIndexOf('\n', at) + 1;
     const lineEndAt = text.indexOf('\n', at);
     const line = text.slice(lineStart, lineEndAt < 0 ? text.length : lineEndAt);
-    if (line.includes('@@END')) continue; // строка-инструкция, не начало реплики
-    if (!/^[ \t>*_`~#-]*$/.test(line.slice(0, at - lineStart))) continue; // не в начале строки
+    if (line.includes('@@END')) {
+      if (!at) return false; // оба маркера в самой первой строке: раньше годной пары нет, поиск дальше стоит на нуле
+      continue; // строка-инструкция, не начало реплики
+    }
+    if (!/^[\s>*_`~#-]*$/.test(line.slice(0, at - lineStart))) continue; // не в начале строки
     let p2 = lineEndAt < 0 ? text.length : lineEndAt + 1;
     for (;;) {
       const found = text.indexOf('@@END', p2);
@@ -888,7 +895,7 @@ function hasOpenReply(text) {
       const ls = text.lastIndexOf('\n', found) + 1;
       const le = text.indexOf('\n', found);
       const endLine = text.slice(ls, le < 0 ? text.length : le);
-      if (/^[ \t>*_`~#-]*@@END[ \t>*_`~#-]*$/.test(endLine)) return false; // пара закрыта
+      if (/^[\s>*_`~#-]*@@END[\s>*_`~#-]*$/.test(endLine)) return false; // пара закрыта
       p2 = found + 5;
     }
   }
@@ -936,26 +943,81 @@ function scheduleEndCheck() {
 // ───────────── приём по якорю ─────────────
 
 // Кнопка-якорь — универсальная примета готовности страницы: пока модель отвечает,
-// кнопка отправки спрятана, неактивна или заменена кнопкой «остановить»; когда ответ
-// готов, она возвращается при пустом поле. Сайты меняют разметку и селекторы, но само
-// это поведение держится на всех. Поэтому якорь — главный сигнал приёма: как только
-// занятость сменилась готовностью, страница разбирается немедленно, без ожидания
-// тишины, маркера конца и застойных сроков. Запасные пути (маркер, тишина, застой,
-// милость маркера) работают, только когда якоря нет — кнопку не найти или она не
-// показывает ни занятости, ни готовности.
-// Страховка от ложного срабатывания: занятость должна быть видена хотя бы раз за
-// ожидание — сразу после отправки кнопка ещё «готова», и без этой страховки якорь
-// объявил бы ответ готовым раньше, чем модель начала отвечать. Пользователь за рулём
-// не спрашивается и мышь ничем не перехватывается: пока в поле есть текст, якорь
-// просто не судит (пишет человек, а не сайт).
+// кнопка состояния покоя у поля спрятана, неактивна или заменена кнопкой «остановить»;
+// когда ответ готов, она возвращается при пустом поле. Сайты меняют разметку и названия
+// селекторов, но само это поведение держится на всех. Поэтому якорь — главный сигнал
+// приёма: как только занятость сменилась готовностью, страница разбирается немедленно,
+// без ожидания тишины, маркера конца и застойных сроков. Запасные пути (маркер,
+// тишина, застой, милость маркера) работают, только когда якорь не судит.
+// Судья состояния покоя — не «кнопка отправки» по имени, а любая кнопка этого узла,
+// какая видна и активна при пустом поле: чаще всего это микрофон (голосовой набор),
+// на некоторых сайтах — отправка. Поэтому из судей исключены только слова-инструменты
+// («прикрепить», «поиск», «настройки») и слова генерации («остановить», «стоп»):
+// инструмент виден всегда и о покое не говорит, кнопка генерации видна только пока
+// модель отвечает. Микрофон и отправка — приметы состояния, они и судят.
+// Страховки от ложного срабатывания: занятость должна быть видена хотя бы раз за
+// ожидание (сразу после отправки кнопка ещё «готова»); готовая кнопка обязана стоять
+// справа от поля или рядом с ним (кнопки боковой панели судить не могут); пока в поле
+// есть текст, якорь не судит вовсе — пишет человек, а не сайт. Мышь ничем не
+// перехватывается: судья только смотрит на страницу.
 
-function anchorElement() {
+// Слова, по которым кнопка НЕ судит о состоянии покоя: инструменты и генерация.
+const NOT_JUDGE_WORDS = /attach|upload|file|plus|emoji|image|camera|search|menu|setting|model|tool|прикреп|файл|поиск|настрой|меню|инструм|картин|камер|stop|cancel|останов|прервать|стоп|отмен/i;
+// Слова кнопок состояния покоя: они усиливают кандидата (микрофон, отправка).
+const JUDGE_IDLE_WORDS = /mic|voice|dictat|record|send|submit|отправ|голос|микрофон|дикт|запис|послат/i;
+
+/** Судья кнопок у поля ввода: готовность — видимая активная кнопка правее поля или в
+ * его узле (микрофон, отправка); занятость — видимая, но неактивная (сайт погасил
+ * кнопку на время генерации). Метки не судятся только по имени «отправить»: у кнопки
+ * состояния покоя они свои на каждом сайте. */
+function composerJudge(el) {
+  const out = { ready: null, dormant: null, score: 0, dormantScore: -1 };
+  const box = el.getBoundingClientRect();
+  const scan = (root) => {
+    for (const button of root.querySelectorAll('button, [role="button"], input[type="submit"]')) {
+      if (!isVisible(button) || button.contains(el)) continue;
+      const label = [button.getAttribute('aria-label'), button.getAttribute('title'), button.getAttribute('data-testid'), button.id, button.className && String(button.className)].join(' ').slice(0, 300);
+      if (NOT_JUDGE_WORDS.test(label) && !JUDGE_IDLE_WORDS.test(label)) continue;
+      const place = button.getBoundingClientRect();
+      let score = 0;
+      if (place.left >= box.left + box.width / 2 && place.top >= box.top - 20) score += 2;
+      if (JUDGE_IDLE_WORDS.test(label)) score += 3;
+      if (button.querySelector('svg')) score += 1;
+      if (isDisabledButton(button)) {
+        if (score > out.dormantScore) { out.dormant = button; out.dormantScore = score; }
+        continue;
+      }
+      // Порог 3: кнопка должна стоять у поля (справа или чуть выше) и/или быть
+      // помечена словом состояния. Случайные кнопки страницы («Новый чат», пункты
+      // меню) порог не проходят и о покое не судят.
+      if (score >= 3 && (!out.ready || score > out.score)) { out.ready = button; out.score = score; }
+    }
+  };
+  let scope = el.closest('form');
+  for (let level = 0, parent = el.parentElement; level < 6 && (scope || parent); level += 1) {
+    scan(scope || parent);
+    if (out.ready || out.dormant) break; // достаточно одного уровня: кнопки состояния живут вместе
+    if (scope) break;
+    parent = parent.parentElement;
+  }
+  return out;
+}
+
+/** Кто судит о готовности страницы для приёма ответа. Привязанный якорь (селектор
+ * профиля) судит, только когда он найден на странице: спрятан или неактивен — занятость,
+ * виден и активен — готовность. Селектор, который не находит кнопку (сайт обновил
+ * разметку — раньше из-за этого приём молча умирал до перезагрузки вкладки), больше не
+ * выключает путь: судят кнопки у поля ввода. */
+function anchorProbe() {
   if (cfg.anchorSel) {
     const picked = queryAll(cfg.anchorSel, document, [])[0];
-    if (picked) return picked;
+    if (picked) {
+      const idle = isVisible(picked) && !isDisabledButton(picked);
+      return { busy: !idle, ready: idle ? picked : null };
+    }
   }
   const composer = findComposer();
-  return composer ? findSendButton(composer).button : null;
+  return composer ? composerJudge(composer) : { ready: null, dormant: null };
 }
 
 /** Свежесть блока по якорю: текста блока не было на странице в момент отправки
@@ -976,10 +1038,10 @@ function checkAnchorReception() {
   if (now - sentAt < 1500) return; // сразу после отправки кнопка ещё «готова» — не судья
   if (strip(composerText(findComposer())) !== '') return; // в поле текст: судит не якорь
   if (OPS.isGenerating().generating) { genBusySeenAt = now; return; }
-  const el = anchorElement();
-  if (el && (!isVisible(el) || isDisabledButton(el))) { genBusySeenAt = now; return; } // занят: кнопка спрятана, сменена или неактивна
+  const probe = anchorProbe();
+  if (probe.busy || probe.dormant) { genBusySeenAt = now; return; } // занят: кнопка спрятана, сменена или погашена
   if (!genBusySeenAt) return; // занятость не видели: якорь не судья
-  if (!el || !isVisible(el) || isDisabledButton(el)) return; // готовой кнопки нет — приём по запасным путям
+  if (!probe.ready) return; // готовой кнопки нет — приём по запасным путям
   if (anchorAcceptDue(sentAt > 0 && !responseSent, true, true, anchorDone)) {
     anchorDone = true;
     scan(); // разбор страницы немедленно: ответ получен, сайт ждёт ввода

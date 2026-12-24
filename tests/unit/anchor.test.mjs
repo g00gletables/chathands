@@ -423,3 +423,64 @@ test('результат пикера без подключения и без а
     rig.cleanup();
   }
 });
+
+test('setAnchor из главного меню: селектор запоминается в подключении и доезжает до cfg', async () => {
+  // Подменю «Якорь» под списком подключений: селектор вписан руками (Enter) — работает
+  // сразу (сессия) и запоминается за подключением. Пустая строка — якорь убран.
+  const rig = await createRig();
+  try {
+    assert.equal(await rig.engine.setAnchor(SEL), true, 'селектор применён');
+    await settle();
+    assert.equal(rig.engine.state.profiles.find((p) => p.id === 'chatgpt').anchorSel, SEL, 'в подключении сохранён');
+    assert.equal(rig.engine.state.sessionAnchors.chatgpt, SEL, 'и работает сразу — сессия');
+    assert.equal(rig.chat.cfg?.anchorSel, SEL, 'агент получил якорь в cfg');
+    const stored = JSON.parse((await rig.host.call('store.get', 'profiles'))[0]).find((p) => p.id === 'chatgpt');
+    assert.equal(stored.anchorSel, SEL, 'в хранилище записан');
+    assert.ok(rig.engine.state.notices.some((n) => /выбрана и запомнена/.test(n.text)), 'есть объяснение');
+    assert.equal(await rig.engine.setAnchor(''), true, 'убран');
+    await settle();
+    assert.equal(rig.engine.state.profiles.find((p) => p.id === 'chatgpt').anchorSel, '', 'из подключения убран');
+    assert.equal(rig.engine.state.sessionAnchors.chatgpt, undefined, 'сессия тоже очищена');
+    assert.equal(rig.chat.cfg?.anchorSel, '', 'агент получил пустой якорь');
+    assert.ok(rig.engine.state.notices.some((n) => /убрана/.test(n.text)), 'и об этом сказано');
+  } finally {
+    rig.cleanup();
+  }
+});
+
+test('setAnchor обрезает пробелы и длину селектора', async () => {
+  const rig = await createRig();
+  try {
+    await rig.engine.setAnchor(`  ${SEL}  `);
+    await settle();
+    assert.equal(rig.engine.state.profiles.find((p) => p.id === 'chatgpt').anchorSel, SEL, 'пробелы сняты');
+    await rig.engine.setAnchor(`button[data-x="${'a'.repeat(400)}"]`);
+    await settle();
+    const saved = rig.engine.state.profiles.find((p) => p.id === 'chatgpt').anchorSel;
+    assert.ok(saved.length <= 300, `длина селектора ограничена (получено ${saved.length})`);
+  } finally {
+    rig.cleanup();
+  }
+});
+
+test('setAnchor без подключения: якорь сессии быстрой проверки; без страницы — отказ', async () => {
+  const rig = await createRig();
+  try {
+    rig.engine.state.settings.profileId = '';
+    assert.equal(await rig.engine.setAnchor(SEL), false, 'без подключения и страницы якорь применить не к чему');
+    assert.ok(rig.engine.state.notices.some((n) => /Выберите подключение|откройте адрес/.test(n.text)), 'есть подсказка');
+    rig.engine.handleEvent('chatnav', ['https://quick.example/chat', '1', '0']);
+    await settle();
+    assert.equal(await rig.engine.setAnchor(SEL), true, 'на открытой странице быстрой проверки — работает');
+    await settle();
+    assert.equal(rig.engine.state.sessionAnchors[''], SEL, 'якорь быстрой проверки под пустым ключом');
+    assert.equal(rig.chat.cfg?.anchorSel, SEL, 'страница знает якорь');
+    assert.equal(rig.engine.state.profiles.find((p) => p.id === 'chatgpt').anchorSel, '', 'подключение не тронуто');
+    await rig.engine.setAnchor('');
+    await settle();
+    assert.equal(rig.engine.state.sessionAnchors[''], undefined, 'убран из сессии');
+    assert.equal(rig.chat.cfg?.anchorSel, '', 'страница получила пустой якорь');
+  } finally {
+    rig.cleanup();
+  }
+});
