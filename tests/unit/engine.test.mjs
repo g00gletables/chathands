@@ -1529,3 +1529,54 @@ test('доставка зависла — предохранитель прер�
     t.cleanup();
   }
 });
+
+test('диагностика: хронология в журнале и вердикт о вечном покое якоря', async () => {
+  const t = await createRig();
+  try {
+    // Картинка обновлённого Qwen: якорь «отправить» при пустом поле всегда неактивен,
+    // о покое судит микрофон. Диагностика обязана это увидеть и назвать словами.
+    t.engine.state.profiles.find((item) => item.id === 'chatgpt').anchorSel = '#send';
+    await t.engine.updateSettings({ profileId: 'chatgpt' });
+    t.chat.hello(); // профиль уже был выбран: hello переотправляет cfg с якорем на страницу
+    t.chat.anchorSel = '#send';
+    t.chat.anchorReady = false;
+    t.chat.anchorWhy = 'disabled';
+    let phase = 'idle';
+    t.host.state.onChatSubmit = () => { phase = 'generating'; t.chat.generating = true; };
+    const run = t.engine.runDiagnostics();
+    await settle();
+    assert.ok(t.engine.state.diagnosing, 'диагностика идёт');
+    for (let i = 0; i < 10; i += 1) await t.clock.advance(2000); // запас якоря в доставке + такты сэмплов
+    assert.equal(phase, 'generating', 'пробное сообщение ушло, сайт «генерирует»');
+    t.chat.generating = false; // ответ готов, поле пустое — обмен завершён
+    for (let i = 0; i < 6; i += 1) await t.clock.advance(2000);
+    await run;
+    assert.equal(t.engine.state.diagnosing, false, 'диагностика завершилась');
+    const journalText = t.engine.state.journal.join('\n');
+    assert.match(journalText, /диагностика покой:/, 'снимок покоя до отправки');
+    assert.match(journalText, /диагностика \+\d+ с: генерация \| disabled/, 'переход в генерацию попал в хронологию');
+    assert.match(journalText, /диагностика итог: ответ получен за \d+ с/, 'итог с длительностью цикла');
+    assert.match(journalText, /вечный покой/, 'вердикт называет вечный покой якоря');
+    assert.match(journalText, /о покое судит кнопка «Voice Input»/, 'вердикт называет судью покоя');
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('диагностика: без доставляемого поля — наблюдение прекращается, карточка объясняет', async () => {
+  const t = await createRig();
+  try {
+    t.chat.found = false;
+    t.chat.hello(); // страница «перегрузилась» и поле ввода ещё не появилось
+    const run = t.engine.runDiagnostics();
+    await settle();
+    for (let i = 0; i < 6; i += 1) await t.clock.advance(2000);
+    await run;
+    const journalText = t.engine.state.journal.join('\n');
+    assert.match(journalText, /диагностика покой:/, 'снимок покоя снят, даже когда поля ещё нет');
+    assert.match(journalText, /доставить не удалось/, 'итог объясняет, что обмен не начался');
+    assert.equal(t.engine.state.diagnosing, false);
+  } finally {
+    t.cleanup();
+  }
+});

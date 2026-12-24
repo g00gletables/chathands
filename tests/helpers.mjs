@@ -166,6 +166,28 @@ export function createFakeChat(host) {
       case 'armSent':
         reply({ ok: true, armed: true });
         break;
+      case 'diag':
+        // Снимок для «Диагностики»: форма как у OPS.diag на странице. Кнопка-якорь
+        // судится по chat.anchorSel/chat.anchorReady/chat.anchorWhy, судья покоя —
+        // микрофон (chat.judgeReady=false убирает его), генерация — chat.generating.
+        {
+          const sel = (chat.cfg && chat.cfg.anchorSel) || '';
+          const picked = sel
+            ? (chat.anchorWhy === 'hidden'
+              ? { why: 'hidden' }
+              : { why: chat.anchorReady === false ? (chat.anchorWhy ?? 'disabled') : 'active', tag: 'button', label: 'Отправить', disabled: chat.anchorReady === false, visible: true })
+            : null;
+          reply({
+            ok: true,
+            composer: { tag: 'textarea', empty: chat.composer === '', focused: true },
+            generating: Boolean(chat.generating),
+            anchor: sel ? { sel, matches: 1, visible: chat.anchorWhy === 'hidden' ? 0 : 1, picked } : { sel: '' },
+            judge: { ready: chat.judgeReady === false ? null : { tag: 'button', label: 'Voice Input', disabled: false, visible: true }, dormant: null },
+            send: { why: chat.composer ? 'ok' : 'disabled' },
+            page: { chars: 1200, hasMark: false, endMark: false },
+          });
+        }
+        break;
       default:
         reply({ ok: false });
     }

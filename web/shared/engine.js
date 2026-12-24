@@ -65,6 +65,7 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     unsent: null,
     delivering: false, // идёт доставка сообщения: панель показывает статус шага
     deliverStep: '', // на каком шаге стоит доставка (ждёт генерации, якоря, поля ввода…)
+    diagnosing: false, // идёт «Диагностика»: кнопка занята, повторный запуск не нужен
     partial: '',
     notices: [],
     journal: [],
@@ -883,6 +884,105 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     state.unsent = null;
     fieldWatchSeq += 1; // наблюдатель поля больше не нужен
     emit();
+  }
+
+  // ───────────── диагностика приёма ─────────────
+
+  // «Не гадать, а посмотреть»: пробное сообщение уходит в текущий разговор, и каждые
+  // две секунды страница отчитывается, что на ней видно — кнопка-якорь, судья покоя,
+  // кнопка отправки, приметы генерации, поле ввода. Хронология — в журнале, итог —
+  // вердиктом: годен ли якорь, кто судит о покое, сколько длился цикл.
+  const DIAG_TEXT = 'Диагностика ChatHands: ответь одним коротким сообщением — просто слово «понг», без команд и без блоков.';
+  const DIAG_STEP_MS = 2000;
+  const DIAG_LIMIT_MS = 120000;
+
+  const diagLabel = (button) => (button ? String(button.label || button.tag || '').slice(0, 40) : '');
+  /** Компактный ключ состояния страницы: смена ключа — строка в хронологии. */
+  function diagKey(snap) {
+    if (!snap) return 'страница не отвечает';
+    return [
+      snap.generating ? 'генерация' : 'покой',
+      snap.anchor && snap.anchor.picked ? snap.anchor.picked.why : '—',
+      diagLabel(snap.judge && snap.judge.ready),
+      snap.send ? snap.send.why : '—',
+      snap.composer && !snap.composer.empty ? 'поле с текстом' : 'поле пустое',
+    ].join(' | ');
+  }
+
+  /** Вердикт по последнему снимку покоя: что с якорем, кто судит, что видно. */
+  function diagVerdict(snap) {
+    if (!snap) return 'страница не отвечает — обновите вкладку чата и повторите';
+    const parts = [];
+    const anchor = snap.anchor;
+    const picked = anchor && anchor.picked;
+    if (anchor && anchor.sel) {
+      if (!picked || picked.why === 'absent') parts.push(`якорь «${anchor.sel}»: селектор не находит кнопку — перевыберите`);
+      else if (picked.why === 'hidden') parts.push('якорь в покое спрятан — сам судить не может, приём идёт по общим приметам');
+      else if (picked.why === 'disabled') parts.push(`якорь «${diagLabel(picked)}» в покое неактивен (вечный покой, как у обновлённого Qwen) — приём по нему невозможен, о покое судит кнопка у поля (учтено с 0.2.78)`);
+      else parts.push(`якорь «${diagLabel(picked)}» активен в покое — годный`);
+    } else parts.push('якорь не задан — приём держится на маркере конца и общих приметах');
+    const ready = snap.judge && snap.judge.ready;
+    if (ready) parts.push(`о покое судит кнопка «${diagLabel(ready)}»`);
+    parts.push(snap.generating ? 'в покое видны приметы генерации — они держат тишину навсегда, приём стоит' : 'примет генерации в покое нет');
+    if (snap.page && snap.page.endMark) parts.push('маркер конца на странице');
+    return parts.join('; ');
+  }
+
+  async function runDiagnostics() {
+    if (state.diagnosing) return;
+    if (state.delivering) { notice('warn', 'Дождитесь конца текущей отправки: диагностика встала бы в очередь за ней.'); return; }
+    if (state.conversation.active) { notice('warn', 'Во время диалога моделей диагностика не нужна: обмен идёт по своим маркерам.'); return; }
+    if (state.unsent) { notice('warn', 'Сначала разберите карточку «Не отправлено»: диагностика шлёт своё пробное сообщение, и две неотправленных текста перепутаются.'); return; }
+    if (!state.chat.agent) { notice('warn', 'Страница чата не открыта: диагностика смотрит на живую страницу.'); return; }
+    state.diagnosing = true;
+    emit();
+    const sample = async () => {
+      try {
+        const snap = await agent('diag');
+        return snap && snap.ok ? snap : null;
+      } catch {
+        return null; // страница перезагружается — пропускаем такт, вердикт по последнему снимку
+      }
+    };
+    try {
+      journal('диагностика: снимок покоя до отправки');
+      const rest0 = await sample();
+      journal(`диагностика покой: ${diagKey(rest0)}`);
+      journal('диагностика: отправляю пробное сообщение в текущий разговор — ответ ИИ войдёт в его историю');
+      const startedAt = now();
+      void sendCustom(DIAG_TEXT).catch((err) => journal(`диагностика: отправка не удалась — ${describeError(err).msg}`));
+      let sawGenerating = false;
+      let answered = false;
+      let last = diagKey(rest0);
+      let rest = rest0;
+      for (let elapsed = 0; elapsed < DIAG_LIMIT_MS; elapsed += DIAG_STEP_MS) {
+        await sleep(DIAG_STEP_MS);
+        const snap = await sample();
+        if (snap) {
+          rest = snap;
+          if (snap.generating) sawGenerating = true;
+          const key = diagKey(snap);
+          if (key !== last) {
+            last = key;
+            journal(`диагностика +${Math.round((now() - startedAt) / 1000)} с: ${key}`);
+          }
+          // Конец обмена: генерация была видна и стихла при пустом поле — можно судить о покое.
+          if (sawGenerating && !snap.generating && snap.composer && snap.composer.empty) { answered = true; break; }
+        }
+        // Пробное сообщение доставить не удалось (карточка «Не отправлено»): смотреть
+        // дальше не на что — обмен не начался, наблюдение прекращается.
+        if (state.unsent) break;
+      }
+      const total = Math.round((now() - startedAt) / 1000);
+      const failed = Boolean(state.unsent);
+      journal(`диагностика итог: ${failed ? 'пробное сообщение доставить не удалось — смотрите карточку «Не отправлено»' : answered ? `ответ получен за ${total} с` : `за ${total} с конец ответа не увиден`}; ${diagVerdict(rest)}`);
+      notice('info', failed
+        ? 'Диагностика: пробное сообщение доставить не удалось — смотрите карточку «Не отправлено» и хронологию в журнале.'
+        : `Диагностика завершена (${total} с): ${diagVerdict(rest)}. Хронология по секундам — в журнале.`);
+    } finally {
+      state.diagnosing = false;
+      emit();
+    }
   }
 
   function dismissNotice(noticeUid) {
@@ -1730,6 +1830,7 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     setFullTrust,
     pickAnchor,
     setAnchor,
+    runDiagnostics,
     cancelPicker,
     openView,
     focusChat: () => host.call('chat.focus').catch(() => {}),

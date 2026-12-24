@@ -1420,6 +1420,51 @@ const OPS = {
     pickStop();
     return { ok: true };
   },
+  diag() {
+    // Снимок для «Диагностики» (панель): что на странице видно прямо сейчас — без
+    // всяких действий, только наблюдение. Метки кнопок укорочены: снимок лёгкий,
+    // панель снимает его каждые две секунды на протяжении всего пробного обмена.
+    const describeButton = (el) => ({
+      tag: el.tagName.toLowerCase(),
+      label: [el.getAttribute('aria-label'), el.getAttribute('title'), String(el.textContent || '').trim().slice(0, 30)].filter(Boolean).join(' | ').slice(0, 80),
+      disabled: isDisabledButton(el),
+      visible: isVisible(el),
+    });
+    const composer = findComposer();
+    const judge = composer ? composerJudge(composer) : null;
+    const send = composer ? findSendButton(composer) : null;
+    const anchorSel = cfg.anchorSel;
+    let anchor = { sel: '' };
+    if (anchorSel) {
+      const matches = queryAll(anchorSel, document, []);
+      const picked = pickVisible(anchorSel);
+      anchor = {
+        sel: anchorSel.slice(0, 120),
+        matches: matches.length,
+        visible: matches.filter((el) => isVisible(el)).length,
+        picked: picked
+          ? { why: isDisabledButton(picked) ? 'disabled' : 'active', ...describeButton(picked) }
+          : (matches.length ? { why: 'hidden' } : { why: 'absent' }),
+      };
+    }
+    const page = collectText();
+    return {
+      ok: true,
+      composer: composer ? { tag: composer.tagName.toLowerCase(), empty: strip(composerText(composer)) === '', focused: composer === document.activeElement } : null,
+      generating: Boolean(OPS.isGenerating().generating),
+      anchor,
+      judge: judge ? {
+        ready: judge.ready ? describeButton(judge.ready) : null,
+        dormant: judge.dormant ? describeButton(judge.dormant) : null,
+      } : null,
+      send: send ? { why: send.why, ...(send.button ? describeButton(send.button) : {}) } : { why: 'absent' },
+      page: {
+        chars: page.text.length,
+        hasMark: page.text.includes(PC_MARK),
+        endMark: Boolean(cfg.endMark && lastMarkerLine(page.text, cfg.endMark, page.text.length, false) >= 0),
+      },
+    };
+  },
 };
 
 // ───────────── режим выбора селектора ─────────────
