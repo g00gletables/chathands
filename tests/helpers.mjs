@@ -118,9 +118,6 @@ export function createFakeChat(host) {
         if (typeof chat.onAnchorReady === 'function') chat.onAnchorReady();
         reply({ ok: true, has: Boolean(chat.anchorSel || message.sel), ready: chat.anchorReady !== false, why: chat.anchorReady === false ? (chat.anchorWhy ?? 'disabled') : 'active' });
         break;
-      case 'checkOutput':
-        reply({ ok: Boolean(chat.cfg?.outputSel) });
-        break;
       case 'prepare':
         if (typeof chat.onPrepare === 'function') chat.onPrepare();
         reply({ found: chat.found, empty: chat.composer === '' });

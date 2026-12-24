@@ -19,10 +19,10 @@ export const BUILTIN_PROFILES = Object.freeze([
 ].map(([id, name, url]) => Object.freeze({ id, name, url })));
 
 export const PROFILE_DEFAULTS = Object.freeze({
-  inputSel: '', // селектор поля ввода; пусто — искать автоматически
+  // inputSel и outputSel убраны (Раунд 54): поле ввода всегда ищется автоматически,
+  // ответы парсятся по видимому тексту — ручные селекторы для этого не нужны.
   sendSel: '', // селектор кнопки отправки; пусто — искать автоматически
-  anchorSel: '', // селектор кнопки-якоря (индикатор конца ответа); пусто — следить без якоря
-  outputSel: '', // селектор сообщения-ответа; пусто — текст ответа не читается
+  anchorSel: '', // селектор кнопки-якоря (главный индикатор конца ответа); пусто — следить без якоря
   hideSelectors: '', // CSS-селекторы элементов, которые нужно скрывать (через запятую)
   insert: 'cdp', // cdp — средствами браузера, как набор с клавиатуры; dom — прямой записью в поле
   send: 'enter', // enter | click | button — кнопка без запасного Enter
@@ -61,10 +61,8 @@ export function normalizeProfile(raw, index = 0) {
     // Дата добавления в миллисекундах; 0 — встроенные подключения и записи, созданные раньше,
     // чем появилось поле: в сортировке по дате они идут первыми, как в исходном порядке списка.
     added: Number.isFinite(added) && added > 0 ? Math.min(Math.round(added), 8640000000000000) : 0,
-    inputSel: text(raw.inputSel, 300),
     sendSel: text(raw.sendSel, 300),
     anchorSel: text(raw.anchorSel, 300),
-    outputSel: text(raw.outputSel, 300),
     hideSelectors: text(raw.hideSelectors, 2000),
     insert: raw.insert === 'dom' ? 'dom' : 'cdp',
     send: ['enter', 'click', 'button'].includes(raw.send) ? raw.send : 'enter',

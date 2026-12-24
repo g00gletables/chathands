@@ -1,0 +1,1296 @@
+diff --git a/PATCHES.md b/PATCHES.md
+index c391411..0c4c9cb 100644
+--- a/PATCHES.md
++++ b/PATCHES.md
+@@ -2330,3 +2330,78 @@ Gemini (присланной пользователем).**
+ 
+ **Версия.** 0.2.76 (package.json, src/core.ahk, tests/fake-host.mjs,
+ tests/vectors/host-contract.tsv, README.md, docs/TZ.md).
++
++## Раунд 54 — якорь обязателен: приём без «усилителей», пикер берёт aria-label (0.2.77)
++
++**Напасть.** Боевые тесты Раундов 52–53: Gemini и Qwen отвечают идеально. Два хвоста.
++Первый — пикер якоря отказывался выбирать хорошие кнопки: «есть вполне годные якоря типа
++`aria-label="Отправить"`, а их выбрать почему-то не даёт». Причина в `generateSelector`:
++кандидат `[aria-label="…"]` отбрасывался, если на странице не один элемент с таким
++атрибутом (дубликаты есть почти везде — скрытые шаблоны, кнопки в каждой реплике), и
++пикер проваливался в структурный путь nth-child — хрупкий селектор, который после первой
++перерисовки указывал мимо кнопки. Вторая ловушка — иконочные кнопки: клик ловит внутренний
++`svg`/`path`, у которого нет ни aria-label, ни состояния, и селектор строился для иконки,
++а не для кнопки. Второй хвост — пользователь предложил довести якорную схему до конца:
++якорь — единственный главный способ получения ответа, обязательный; «самостоятельные»
++способы приёма и «усилители» из настроек (селектор поля ввода, селектор ответов ИИ) —
++вычистить.
++
++**Как согласовано.** Якорь стал главным и обязательным для диалога; маркер конца из
++инструкции (`@@END` — модель сама пишет «ответ готов») и спасение на застое оставлены.
++Причина: на части сайтов кнопка покоя не меняет состояние вовсе (обновлённый Qwen держит
++неактивную «отправить» при пустом поле всегда) — таким сайтом якорь физически не может
++сигнализировать, и без маркера каждое ожидание упиралось бы в 90-секундный застой.
++Маркер — не селектор и не настройка: это текст из инструкции, универсальный так же,
++как якорь, и настроек ему не нужно. Что убрано действительно: приём «текст узла
++селектора ответов» (`outputSel`) — ответы и так парсятся по видимому тексту, — и
++селектор поля ввода (`inputSel`) — автопоиск поля ни разу не подводил.
++
++**Пикер (`web/agent/agent.src.js`, `generateSelector`).** Переработан на список
++проверяемых кандидатов в порядке убывания доверия: `data-testid`, `aria-label`, `title`
++(каждый — голый, с уточнением тегом `button[aria-label="Отправить"]` и со стабильным
++предком `#id button[aria-label="Отправить"]`), затем `id`, затем стабильная часть класса.
++Каждый кандидат проверяется документом: он обязан указывать именно на выбранный элемент;
++уникальный — возвращается сразу, неуникальный — только если выбранный элемент первый матч
++(по нему судят `queryAll(...)[0]`). «Нормальный текст» атрибутов теперь всегда сильнее
++сгенерированных классов — как и ждал пользователь. Для якоря клик поднимается от иконки
++к самой кнопке (`clickableAncestor`: `button`, `[role="button"]`, `input[type=submit]`,
++`input[type=button]`) — у иконочной кнопки судья должен смотреть на кнопку, а не на
++`path`; для скрытия элементов клик остаётся на месте. Структурный путь nth-child —
++последний ресурс.
++
++**Уборка.** (`web/agent/agent.src.js`) Удалены `cfg.inputSel`/`cfg.outputSel` (конфиг и
++обработчик), ветка селектора в `findComposer`, `selectedOutput`, поручение `checkOutput`,
++ветка `outputSel` в `onQuiet`, `outputBefore` и ставшая ненужной `hasOpenReply` (~70
++строк). Приём ответа теперь ровно три сигнала: якорь (главный, постоянное слежение),
++маркер конца из инструкции, спасение на застое. (`web/shared/profiles.js`)
++`PROFILE_DEFAULTS` и `normalizeProfile` без `inputSel`/`outputSel` — старые сохранённые
++значения просто выпадут при следующем сохранении, вреда нет. (`web/shared/engine.js`)
++`configureAgent` не отправляет убранные селекторы; `openDialogueProfile` больше не званёт
++`checkOutput`; `startConversation` требует якоря обеих моделей — без него диалог не
++стартует с ясным сообщением, где и как его выбрать (якорь обязателен — по решению
++пользователя); тексты таймаутов указывают на якорь вместо селектора ответов.
++
++**Панель (`web/panel/app.js`).** Из формы редактора подключения убраны поля
++«Селектор поля ввода» и «CSS-селектор ответов ИИ» (остались: скрытие, вставка, отправка,
++кнопка отправки, пауза тишины). Справка о якоре переписана: якорь — единственный главный
++сигнал приёма, обязателен для диалога; подменю в главном меню объясняет «не задан — якорь
++главный сигнал приёма ответа»; справка карточки диалога — про якоря и маркеры вместо
++селектора ответов. Попутно починен сломанный выбор кнопки отправки в редакторе:
++`pickAnchor` приводил любое поле (кроме скрытия) к якорю, и результат выбора у поля
++«Кнопка отправки» никуда не попадал; теперь поле доводится как есть (`sendSel`), и
++панель переносит селектор в черновик. Убранные же «усилители» названы пользователем
++прямо: селектор поля ввода («и так всегда корректно определяется») и селектор ответов
++(«мы видимый текст парсим»).
++
++**Тесты.** `tests/helpers.mjs` — фиктивная страница без `checkOutput` (поручение
++упразднено). `tests/unit/engine.test.mjs` — семь диалоговых сценариев переехали с
++`outputSel` на якоря (`anchorSel = '#voice'`). `tests/unit/misc.test.mjs` —
++`normalizeProfile` отбрасывает убранные поля. `tests/unit/reply.test.mjs` — проверки
++`hasOpenReply` сняты вместе с функцией. Браузерные сценарии (`tests/browser/app.test.mjs`)
++— форма без убранных полей; диалог и Совет живут на якоре `#send` и маркерах: фикстура
++`tests/fixtures/chat.html` оборачивает автоответ в `@@REPLY … @@END` (единственный
++оставшийся путь приёма реплик). Всего 178 модульных сценариев зелёные; бандл пересобран,
++статическая проверка проходит. Браузерные тесты по-прежнему ждут Chromium.
++
++**Версия.** 0.2.77 (package.json, src/core.ahk, tests/fake-host.mjs,
++tests/vectors/host-contract.tsv, README.md, docs/TZ.md).
+diff --git a/README.md b/README.md
+index 1e6917c..3544b0d 100644
+--- a/README.md
++++ b/README.md
+@@ -12,7 +12,7 @@ Windows и сам отправляет результат обратно в ча
+ > исходный код. Для человека порядок тот же: сначала «Как это устроено» и «Что это даёт»,
+ > затем установка и практика, в конце — проверка и разработка.
+ 
+-Версия 0.2.76. Логика покрыта автотестами (178 модульных сценария и 32 сценария в
++Версия 0.2.77. Логика покрыта автотестами (178 модульных сценария и 32 сценария в
+ настоящем браузере проходят), окно с
+ настоящим WebView2 проверено в работе. Полное описание требований — в
+ [docs/TZ.md](docs/TZ.md); о том, что проверено и что нет, — в разделе
+@@ -291,7 +291,8 @@ GPT при переполнении контекста; тот же призна
+ как работали — отправка и приём не застревают. Якорь выбирается в главном меню: под
+ списком подключений — раскрывающееся подменю «Якорь» (в одну строку со строкой адреса):
+ «выбрать» кликом по странице или вписать селектор руками (Enter — запомнить); для диалога
+-моделей — кнопка «Якорь» у каждого участника. Сохраняется в настройках насовсем; повторный
++моделей — кнопка «Якорь» у каждого участника, и там якорь обязателен: без него диалог не
++стартует. Сохраняется в настройках насовсем; повторный
+ выбор перезаписывает его. Если сайт обновился, просто перевыберите якорь.
+ 
+ **Своё сообщение во время ответа — пишите прямо в поле чата.** ChatHands вставляет и
+@@ -375,9 +376,6 @@ GPT при переполнении контекста; тот же призна
+ поэтому форма нового подключения короткая — только название и адрес. Полная форма
+ открывается кнопкой «Изменить» у подключения, все поля в ней видны сразу:
+ 
+-- селектор поля ввода;
+-- селектор элемента ответа модели — нужен для сценария «Общение моделей» и делает
+-  определение конца ответа надёжнее;
+ - CSS-селекторы элементов для локального скрытия: несколько значений через запятую в одной
+   строке. Скрываются элементы страницы выбранного сайта; сетевые запросы, как полноценный
+   uBlock, эта функция не блокирует. Тот же выбор есть в шапке панели — кнопка «Скрыть»:
+@@ -434,9 +432,11 @@ ChatHands и рабочую папку. Инструкции и результа
+ настройками в папке данных (`store\settings.txt`).
+ 
+ В сценарии «Общение моделей» задайте тему в общей ленте панели и выберите два разных
+-подключения. Модель 1 начнёт, затем модели будут по очереди получать тему, роли и историю
+-реплик. Если селектор ответов не задан, работает режим маркеров: модель просят начинать
+-ответ и заканчивать его служебными строками, и агент забирает текст между ними. Маркер
++подключения. Обязателен якорь каждой модели (подменю «Якорь» в главном меню): без него
++диалог не стартует — приём реплик опирается на готовность страницы, которую видит якорь.
++Модель 1 начнёт, затем модели будут по очереди получать тему, роли и историю
++реплик. Ответы передаются по маркерам: модель просят начинать ответ и заканчивать его
++служебными строками, и агент забирает текст между ними. Маркер
+ засчитывается, только когда занимает строку целиком, поэтому служебная строка инструкции с
+ упоминанием маркеров не принимается за ответ; уже отправленный ответ не забирается второй
+ раз — прошлые реплики в разговоре остаются с маркерами на странице. Между ответами
+@@ -444,12 +444,12 @@ ChatHands и рабочую папку. Инструкции и результа
+ При переключении на другую модель ChatHands ждёт, пока страница не прогрузится настолько,
+ чтобы появилось поле ввода: чат-фреймворк может ещё отрисовывать интерфейс. Обмен идёт
+ строго по очереди: приём ответа — по маркерам конца и тишине страницы, а вставка ответа —
+-после якоря, если он выбран, — так система не перебивает модель, пока она отвечает.
++после якоря — так система не перебивает модель, пока она отвечает.
+ 
+ В сценарии «Совет» нижнее поле задаёт тему одного запроса. Две модели дают независимые
+ оценки, затем первая подводит итог и формулирует склонность Совета. Число ответов каждого
+-участника до итогового ответа задаётся отдельно. Для профилей используются те же селекторы
+-ответов и настраиваемая пауза. Каждый ход передаётся полный контекст — тема, роли и все
++участника до итогового ответа задаётся отдельно; подключениям нужны те же якоря и
++настраиваемая пауза. Каждый ход передаётся полный контекст — тема, роли и все
+ предыдущие реплики. Кнопка «Сброс» начинает обсуждение с нуля: страницы моделей открываются
+ заново, прежние беседы и вкладки забываются — старый разговор сайта не подтянется в новый
+ запрос. Без сброса модели продолжают свои прежние беседы: прошлое обсуждение можно
+diff --git a/docs/TZ.md b/docs/TZ.md
+index 5694fdb..e9fe586 100644
+--- a/docs/TZ.md
++++ b/docs/TZ.md
+@@ -1,6 +1,6 @@
+ # ChatHands — техническое задание
+ 
+-Версия документа соответствует ChatHands 0.2.76. Документ описывает, что инструмент должен
++Версия документа соответствует ChatHands 0.2.77. Документ описывает, что инструмент должен
+ делать и каким правилам подчиняться. Состояние реализации и проверки каждого раздела — в
+ [разделе 11](#11-проверка-и-приёмка) и в `README.md`.
+ 
+@@ -111,12 +111,14 @@
+ 
+ - Ф-9. Подключение — это название и адрес `http(s)`. Форма нового подключения содержит
+   только название и адрес; у существующего форма полная, все поля в ней видимы сразу и
+-  необязательны: селектор поля ввода, селектор кнопки отправки (уточнение для автопоиска),
++  необязательны: селектор кнопки отправки (уточнение для автопоиска),
+   способ вставки (`cdp` — средствами браузера как набор с клавиатуры; `dom` — прямой
+   записью), способ отправки (`enter`, `click` или `button` — только кнопкой, без запасного
+-  Enter), пауза тишины (300–20000 мс), CSS-селектор ответа модели и строка CSS-селекторов
++  Enter), пауза тишины (300–20000 мс) и строка CSS-селекторов
+   элементов для скрытия (список через запятую). Скрытие действует на существующие и
+   добавленные позже элементы страницы; это не блокировщик сетевых запросов.
++  Селекторы поля ввода и ответов модели убраны (Раунд 54): поле ввода всегда находится
++  автопоиском, ответы парсятся по видимому тексту страницы.
+   Кнопка-якорь — главный индикатор конца ответа — вынесена из формы в главное меню:
+   под списком подключений раскрывается подменю «Якорь» (после выбора модели), выбор
+   кликом по странице чата или вписыванием селектора; селектор запоминается за
+@@ -611,7 +613,9 @@ UTF-16. Хост не разбирает JSON.
+ тишины, — свежесть блока подтверждают снимок страницы на момент отправки и нумерация
+ инструкции. Запасные пути прежние: маркер конца ответа на своей строке (после маркера
+ допустимы любые пустые знаки — сайты вроде Gemini ставят неразрывный пробел), милость
+-маркера, тишина и застой.
++маркера, тишина и застой. Путь «текст узла селектора ответов» убран (Раунд 54):
++ответы читаются из видимого текста страницы; селектор поля ввода тоже убран —
++поле всегда находится автопоиском.
+ 
+ ### 9.3. Блок и результат
+ 
+diff --git a/package.json b/package.json
+index 938eb78..736f4ed 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "chathands",
+-  "version": "0.2.76",
++  "version": "0.2.77",
+   "private": true,
+   "description": "ChatHands — «руки» для ИИ в обычном веб-чате: окно на AutoHotkey v2 и WebView2 выполняет команды ИИ в выбранной папке Windows",
+   "type": "module",
+diff --git a/src/core.ahk b/src/core.ahk
+index 8df0f07..65c65b0 100644
+--- a/src/core.ahk
++++ b/src/core.ahk
+@@ -315,7 +315,7 @@ class HandsText {
+ 
+ ; ───────────────────────── ядро ─────────────────────────
+ class HandsCore {
+-    static Version := '0.2.76'
++    static Version := '0.2.77'
+ 
+     ; Типы файлов, которые команда open открывает без включённого запуска программ.
+     static SafeOpenTypes := HandsCore.MakeSet('txt md log csv tsv json xml yaml yml ini pdf png jpg jpeg gif bmp webp docx xlsx pptx rtf odt ods odp html htm')
+diff --git a/tests/browser/app.test.mjs b/tests/browser/app.test.mjs
+index b71480c..1bc5b7a 100644
+--- a/tests/browser/app.test.mjs
++++ b/tests/browser/app.test.mjs
+@@ -346,8 +346,10 @@ scenario('смена подключения и настройки', { seed: fals
+   const scrollBeforeEdit = await app.panel.evaluate('document.scrollingElement.scrollTop');
+   await app.click('profile-edit');
+   await waitFor(() => app.has('.editor'), { label: 'форма редактирования профиля' });
+-  // Полная форма правки: все поля видны сразу, включая селектор текста ответа.
+-  assert.equal(await app.has('.editor input[name="outputSel"]'), true, 'в полной форме есть селектор текста ответа');
++  // Полная форма правки: все поля видны сразу; усилители (селекторы поля ввода и
++  // ответов) убраны (Раунд 54) — остаются скрытие, вставка, отправка и пауза тишины.
++  assert.equal(await app.has('.editor input[name="outputSel"]'), false, 'селектора ответов в форме больше нет');
++  assert.equal(await app.has('.editor input[name="inputSel"]'), false, 'селектора поля ввода в форме больше нет');
+   const scrollAfterEdit = await app.panel.evaluate('document.scrollingElement.scrollTop');
+   assert.ok(scrollBeforeEdit > 0, 'страница настроек прокручена до проверки');
+   assert.ok(scrollAfterEdit >= scrollBeforeEdit - 2, 'редактирование не сбрасывает прокрутку вверх');
+@@ -396,11 +398,11 @@ scenario('смена подключения и настройки', { seed: fals
+   assert.equal(JSON.parse((await app.call('store.get', 'profiles'))[0]).length, 14);
+ });
+ 
+-scenario('общение: две модели чередуются, ответы извлекаются CSS-селектором', {
++scenario('общение: две модели чередуются, ответы извлекаются по маркерам и якорю', {
+   chatQuery: '?autoresponse=1&threaded=dialogue',
+   profiles: [
+-    { id: 'model-a', name: 'Модель 1', url: CHAT_URL, outputSel: '.ai', quietMs: 300 },
+-    { id: 'model-b', name: 'Модель 2', url: `${CHAT_URL}second`, outputSel: '.ai', quietMs: 300 },
++    { id: 'model-a', name: 'Модель 1', url: CHAT_URL, anchorSel: '#send', quietMs: 300 },
++    { id: 'model-b', name: 'Модель 2', url: `${CHAT_URL}second`, anchorSel: '#send', quietMs: 300 },
+   ],
+   settings: { experimentalModes: true, interactionMode: 'dialogue', dialogueProfileA: 'model-a', dialogueProfileB: 'model-b', profileId: 'model-a', dialoguePauseSeconds: 1 },
+ }, async (app) => {
+@@ -418,8 +420,8 @@ scenario('общение: две модели чередуются, ответы
+ scenario('Совет: по теме выполняет ограниченный запрос и показывает итоговую склонность', {
+   chatQuery: '?autoresponse=1',
+   profiles: [
+-    { id: 'council-a', name: 'Участник 1', url: CHAT_URL, outputSel: '.ai', quietMs: 300 },
+-    { id: 'council-b', name: 'Участник 2', url: `${CHAT_URL}second`, outputSel: '.ai', quietMs: 300 },
++    { id: 'council-a', name: 'Участник 1', url: CHAT_URL, anchorSel: '#send', quietMs: 300 },
++    { id: 'council-b', name: 'Участник 2', url: `${CHAT_URL}second`, anchorSel: '#send', quietMs: 300 },
+   ],
+   settings: { experimentalModes: true, interactionMode: 'dialogue', dialogueIsCouncil: true, dialogueProfileA: 'council-a', dialogueProfileB: 'council-b', profileId: 'council-a', dialoguePauseSeconds: 1 },
+ }, async (app) => {
+diff --git a/tests/fake-host.mjs b/tests/fake-host.mjs
+index 5def3cc..a9be63e 100644
+--- a/tests/fake-host.mjs
++++ b/tests/fake-host.mjs
+@@ -213,7 +213,7 @@ export function createFakeHost(options = {}) {
+   }
+ 
+   const core = {
+-    hello: () => ['0.2.76', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
++    hello: () => ['0.2.77', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
+     'ws.choose'() {
+       if (!state.pick) throw new HandsError('cancelled', 'папка не выбрана');
+       if (!/^[a-z]:\\[^\\]/i.test(state.pick) || /^[a-z]:\\(windows|program files|users)(\\|$)/i.test(state.pick)) throw new HandsError('bad_root', 'системная папка рабочей папкой быть не может');
+diff --git a/tests/fixtures/chat.html b/tests/fixtures/chat.html
+index 647dcac..cd98f44 100644
+--- a/tests/fixtures/chat.html
++++ b/tests/fixtures/chat.html
+@@ -116,7 +116,7 @@ function submit() {
+   }
+   const next = window.aiScript.shift();
+   if (next !== undefined) setTimeout(() => window.aiSay(typeof next === 'function' ? next(text) : next), 30);
+-  else if (params.has('autoresponse')) setTimeout(() => window.aiSay(`Автоответ: ${text.slice(0, 120)}`), 30);
++  else if (params.has('autoresponse')) setTimeout(() => window.aiSay(`@@REPLY\nАвтоответ: ${text.slice(0, 120)}\n@@END`), 30);
+ }
+ 
+ input.addEventListener('keydown', (event) => {
+diff --git a/tests/helpers.mjs b/tests/helpers.mjs
+index 3c03b68..0fff41d 100644
+--- a/tests/helpers.mjs
++++ b/tests/helpers.mjs
+@@ -118,9 +118,6 @@ export function createFakeChat(host) {
+         if (typeof chat.onAnchorReady === 'function') chat.onAnchorReady();
+         reply({ ok: true, has: Boolean(chat.anchorSel || message.sel), ready: chat.anchorReady !== false, why: chat.anchorReady === false ? (chat.anchorWhy ?? 'disabled') : 'active' });
+         break;
+-      case 'checkOutput':
+-        reply({ ok: Boolean(chat.cfg?.outputSel) });
+-        break;
+       case 'prepare':
+         if (typeof chat.onPrepare === 'function') chat.onPrepare();
+         reply({ found: chat.found, empty: chat.composer === '' });
+diff --git a/tests/unit/engine.test.mjs b/tests/unit/engine.test.mjs
+index 9c9973a..72f520c 100644
+--- a/tests/unit/engine.test.mjs
++++ b/tests/unit/engine.test.mjs
+@@ -31,8 +31,8 @@ test('диалог двух моделей требует тему и разны
+ test('диалог: Модель 1 начинает, ответы чередуются, тема и история передаются обеим', async () => {
+   const t = await createRig();
+   try {
+-    t.engine.state.profiles.find((item) => item.id === 'chatgpt').outputSel = '.answer';
+-    t.engine.state.profiles.find((item) => item.id === 'claude').outputSel = '.answer';
++    t.engine.state.profiles.find((item) => item.id === 'chatgpt').anchorSel = '#voice';
++    t.engine.state.profiles.find((item) => item.id === 'claude').anchorSel = '#voice';
+     await t.engine.updateSettings({ experimentalModes: true, interactionMode: 'dialogue', dialoguePauseSeconds: 1 });
+     const openedUrls = [];
+     let sends = 0;
+@@ -74,8 +74,8 @@ test('диалог: Модель 1 начинает, ответы чередую
+ test('диалог: после первого обмена отправляется только последняя реплика с подписью автора', async () => {
+   const t = await createRig();
+   try {
+-    t.engine.state.profiles.find((item) => item.id === 'chatgpt').outputSel = '.answer';
+-    t.engine.state.profiles.find((item) => item.id === 'claude').outputSel = '.answer';
++    t.engine.state.profiles.find((item) => item.id === 'chatgpt').anchorSel = '#voice';
++    t.engine.state.profiles.find((item) => item.id === 'claude').anchorSel = '#voice';
+     await t.engine.updateSettings({ experimentalModes: true, interactionMode: 'dialogue', dialoguePauseSeconds: 1 });
+     let sends = 0;
+     t.host.state.onChatOpen = (url) => { t.chat.hello(); };
+@@ -113,8 +113,8 @@ test('диалог: после первого обмена отправляет
+ test('диалог: при переключении модели ждёт, пока страница не прогрузится до поля ввода', async () => {
+   const t = await createRig();
+   try {
+-    t.engine.state.profiles.find((item) => item.id === 'chatgpt').outputSel = '.answer';
+-    t.engine.state.profiles.find((item) => item.id === 'claude').outputSel = '.answer';
++    t.engine.state.profiles.find((item) => item.id === 'chatgpt').anchorSel = '#voice';
++    t.engine.state.profiles.find((item) => item.id === 'claude').anchorSel = '#voice';
+     await t.engine.updateSettings({ experimentalModes: true, interactionMode: 'dialogue', dialoguePauseSeconds: 1 });
+     // При переключении на вторую модель эмулируем медленную загрузку: первые prepare
+     // возвращают found=false (UI чата ещё не отрисован), и только потом found=true.
+@@ -161,8 +161,8 @@ test('диалог: при переключении модели ждёт, по
+ test('Совет: учитывает число ответов участников и добавляет итоговую склонность', async () => {
+   const t = await createRig();
+   try {
+-    t.engine.state.profiles.find((item) => item.id === 'chatgpt').outputSel = '.answer';
+-    t.engine.state.profiles.find((item) => item.id === 'claude').outputSel = '.answer';
++    t.engine.state.profiles.find((item) => item.id === 'chatgpt').anchorSel = '#voice';
++    t.engine.state.profiles.find((item) => item.id === 'claude').anchorSel = '#voice';
+     await t.engine.updateSettings({ experimentalModes: true, interactionMode: 'dialogue', dialogueIsCouncil: true, dialoguePauseSeconds: 1, councilReplies: 2 });
+     const openedUrls = [];
+     let sends = 0;
+@@ -207,8 +207,8 @@ test('Совет: учитывает число ответов участник
+ test('Совет: смена ролей — поровну защиты и оппозиции, итог председателя последним', async () => {
+   const t = await createRig();
+   try {
+-    t.engine.state.profiles.find((item) => item.id === 'chatgpt').outputSel = '.answer';
+-    t.engine.state.profiles.find((item) => item.id === 'claude').outputSel = '.answer';
++    t.engine.state.profiles.find((item) => item.id === 'chatgpt').anchorSel = '#voice';
++    t.engine.state.profiles.find((item) => item.id === 'claude').anchorSel = '#voice';
+     await t.engine.updateSettings({ experimentalModes: true, interactionMode: 'dialogue', dialogueIsCouncil: true, councilRoles: true, dialoguePauseSeconds: 1, councilReplies: 2 });
+     let sends = 0;
+     t.host.state.onChatOpen = (url) => { t.chat.hello(); };
+@@ -241,8 +241,8 @@ test('Совет: смена ролей — поровну защиты и оп
+ test('Совет: сброс забывает вкладки бесед, чистит историю и открывает начальные страницы', async () => {
+   const t = await createRig();
+   try {
+-    t.engine.state.profiles.find((item) => item.id === 'chatgpt').outputSel = '.answer';
+-    t.engine.state.profiles.find((item) => item.id === 'claude').outputSel = '.answer';
++    t.engine.state.profiles.find((item) => item.id === 'chatgpt').anchorSel = '#voice';
++    t.engine.state.profiles.find((item) => item.id === 'claude').anchorSel = '#voice';
+     await t.engine.updateSettings({ experimentalModes: true, interactionMode: 'dialogue', dialogueIsCouncil: true, dialoguePauseSeconds: 1 });
+     const openedUrls = [];
+     let sends = 0;
+@@ -889,8 +889,8 @@ test('полное доверие: включение требует подтв
+ test('просмотр: openView открывает окно или fallback на app.view', async () => {
+   const t = await createRig();
+   try {
+-    t.engine.state.profiles.find((item) => item.id === 'chatgpt').outputSel = '.answer';
+-    t.engine.state.profiles.find((item) => item.id === 'claude').outputSel = '.answer';
++    t.engine.state.profiles.find((item) => item.id === 'chatgpt').anchorSel = '#voice';
++    t.engine.state.profiles.find((item) => item.id === 'claude').anchorSel = '#voice';
+     await t.engine.updateSettings({ experimentalModes: true, interactionMode: 'dialogue', dialoguePauseSeconds: 1 });
+     let sends = 0;
+     t.host.state.onChatOpen = (url) => { t.chat.hello(); };
+diff --git a/tests/unit/misc.test.mjs b/tests/unit/misc.test.mjs
+index 995f75d..f54c8ee 100644
+--- a/tests/unit/misc.test.mjs
++++ b/tests/unit/misc.test.mjs
+@@ -12,8 +12,10 @@ test('подключения: встроенный список и привед
+   assert.equal(builtin.length, BUILTIN_PROFILES.length);
+   assert.ok(builtin.every((p) => isChatUrl(p.url) && p.insert === 'cdp' && p.send === 'enter' && p.quietMs === 1500));
+   assert.equal(new Set(builtin.map((p) => p.id)).size, builtin.length);
+-  const custom = normalizeProfile({ name: '  Мой чат ', url: 'https://chat.example.org/x', insert: 'dom', send: 'click', quietMs: 5, maxChars: 9e9, inputSel: ' #prompt ', hideSelectors: ' #banner, .cookie ', userAgent: 'UA\n1' });
+-  assert.deepEqual([custom.name, custom.insert, custom.send, custom.quietMs, custom.inputSel, custom.outputSel, custom.hideSelectors], ['Мой чат', 'dom', 'click', 300, '#prompt', '', '#banner, .cookie']);
++  const custom = normalizeProfile({ name: '  Мой чат ', url: 'https://chat.example.org/x', insert: 'dom', send: 'click', quietMs: 5, maxChars: 9e9, inputSel: ' #prompt ', outputSel: ' .ai ', hideSelectors: ' #banner, .cookie ', userAgent: 'UA\n1' });
++  assert.deepEqual([custom.name, custom.insert, custom.send, custom.quietMs, custom.hideSelectors], ['Мой чат', 'dom', 'click', 300, '#banner, .cookie']);
++  assert.equal(custom.inputSel, undefined, 'селектор поля ввода убран (Раунд 54): поле ищется всегда автоматически');
++  assert.equal(custom.outputSel, undefined, 'селектор ответов убран (Раунд 54): ответы парсятся по видимому тексту');
+   assert.equal(custom.maxChars, undefined, 'предел длины результата больше не настройка подключения');
+   assert.equal(custom.userAgent, undefined, 'строка User-Agent больше не настройка подключения');
+   assert.match(custom.id, /^site-1-chat-example-org$/);
+diff --git a/tests/unit/reply.test.mjs b/tests/unit/reply.test.mjs
+index 72faf83..0228345 100644
+--- a/tests/unit/reply.test.mjs
++++ b/tests/unit/reply.test.mjs
+@@ -34,11 +34,11 @@ function extractFn(name) {
+   return source;
+ }
+ 
+-const names = ['hashText', 'blockKey', 'lastMarkerLine', 'scanReply', 'hasOpenReply', 'markerGate', 'noBlockDue', 'truncationDue', 'commandIdOf', 'anchorIdOk', 'anchorAcceptDue'];
++const names = ['hashText', 'blockKey', 'lastMarkerLine', 'scanReply', 'markerGate', 'noBlockDue', 'truncationDue', 'commandIdOf', 'anchorIdOk', 'anchorAcceptDue'];
+ const fn = new Function(
+   `${names.map(extractFn).join('\n')}; return { ${names.join(', ')} };`,
+ )();
+-const { lastMarkerLine, scanReply, blockKey, hasOpenReply, markerGate, noBlockDue, truncationDue, commandIdOf, anchorIdOk, anchorAcceptDue } = fn;
++const { lastMarkerLine, scanReply, blockKey, markerGate, noBlockDue, truncationDue, commandIdOf, anchorIdOk, anchorAcceptDue } = fn;
+ 
+ const promptFull = [
+   'ChatHands ведёт между тобой и второй моделью последовательный диалог. Это обычное сообщение, не команда для компьютера.',
+@@ -61,7 +61,6 @@ test('маркеры ищутся снизу: последняя пара на 
+ 
+ test('текст в одной строке с маркером — начало реплики', () => {
+   assert.equal(scanReply('Текст\n@@REPLY Привет, это ответ.\n@@END'), 'Привет, это ответ.');
+-  assert.equal(hasOpenReply('Текст\n@@REPLY Привет, это ответ.'), true, 'без @@END пара открыта');
+ });
+ 
+ test('оформленные маркеры (** @@REPLY **, > @@REPLY) тоже признаются', () => {
+@@ -75,7 +74,6 @@ test('неразрывный пробел после маркера не пря
+   // перезагрузки вкладки. \s пропускает все пустые знаки.
+   const page = `${promptFull}\n\n@@REPLY\nРеплика с NBSP.\n@@END\u00a0`;
+   assert.equal(scanReply(page), 'Реплика с NBSP.', 'реплика найдена');
+-  assert.equal(hasOpenReply(page), false, 'пара считается закрытой');
+ });
+ 
+ test('персональный маркер с кодом узнаётся с неразрывным пробелом после него', () => {
+@@ -89,19 +87,16 @@ test('персональный маркер с кодом узнаётся с н
+   assert.ok(lastMarkerLine(nbspTail, '@@END(0f3737)', nbspTail.length, false) >= 0, 'NBSP после маркера маркеру не мешает');
+ });
+ 
+-test('без завершённой пары ответа нет, но пара считается открытой', () => {
++test('без завершённой пары ответа нет', () => {
+   const text = `${promptFull}\n\n@@REPLY\nпечатается…`;
+   assert.equal(scanReply(text), '');
+-  assert.equal(hasOpenReply(text), true);
+-  assert.equal(hasOpenReply(`${text}\n@@END`), false);
+-  assert.equal(hasOpenReply('обычный текст без маркеров'), false);
++  assert.equal(scanReply(`${text}\n@@END`) !== '', true);
+   assert.equal(scanReply('обычный текст без маркеров'), '');
+ });
+ 
+ test('пока модель думает, снизу видна прошлая (уже отправленная) пара', () => {
+   const page = `${promptFull}\n\n${marker(reply1)}\n\nПродолжай диалог. ВАЖНО: первая строка ответа — @@REPLY, последняя — @@END.`;
+   assert.equal(scanReply(page), reply1, 'снизу — прошлая пара; повтор отсекает postedReplies в onQuiet');
+-  assert.equal(hasOpenReply(page), false);
+ });
+ 
+ test('упомянутый @@END посреди тела ответа не обрывает реплику', () => {
+diff --git a/tests/vectors/host-contract.tsv b/tests/vectors/host-contract.tsv
+index b84d80b..b20f84c 100644
+--- a/tests/vectors/host-contract.tsv
++++ b/tests/vectors/host-contract.tsv
+@@ -90,7 +90,7 @@ store.append	settings	x	=>	err	bad_args
+ store.set	journal	x	=>	err	bad_args
+ 
+ # запуск программ: выключен, пока пользователь не включит его в окне Windows
+-hello	=>	ok	0.2.76	*	*	*	deny	*	0	*	0
++hello	=>	ok	0.2.77	*	*	*	deny	*	0	*	0
+ cfg.runPolicy	=>	ok	deny	0
+ proc.run	echo 1	=>	err	run_disabled
+ fs.write	tool.exe	MZ	=>	ok	2	0	utf-8
+diff --git a/web/agent/agent.bundle.js b/web/agent/agent.bundle.js
+index 48bf69e..dd15c7f 100644
+--- a/web/agent/agent.bundle.js
++++ b/web/agent/agent.bundle.js
+@@ -113,7 +113,10 @@ const post = (() => {
+   };
+ })();
+ 
+-const cfg = { quietMs: 1500, inputSel: '', sendSel: '', anchorSel: '', outputSel: '', hideSelectors: '', endMark: '' };
++// Поля ввода и ответов селекторов больше нет (Раунд 54): поле всегда находится
++// автопоиском, ответы парсятся по видимому тексту. Приём ответа — по кнопке-якорю
++// (главный сигнал), маркеру конца из инструкции и спасению на застое.
++const cfg = { quietMs: 1500, sendSel: '', anchorSel: '', hideSelectors: '', endMark: '' };
+ let hideSelectorList = [];
+ const hiddenElements = new Map();
+ 
+@@ -284,11 +287,8 @@ function queryAll(selector, root, out) {
+ }
+ 
+ function findComposer() {
+-  if (cfg.inputSel) {
+-    const picked = queryAll(cfg.inputSel, document, [])[0];
+-    composer = picked && isVisible(picked) ? picked : null;
+-    return composer;
+-  }
++  // Селектора поля ввода больше нет (Раунд 54): поле всегда находится автопоиском —
++  // он на всех сайтах справляется, а ручной селектор только ломался.
+   if (composer && isVisible(composer) && isEditable(composer)) return composer;
+   if (lastFocused && isVisible(lastFocused) && isEditable(lastFocused)) {
+     composer = lastFocused;
+@@ -472,7 +472,6 @@ let scanTimer = 0;
+ let heartbeatTimer = 0;
+ let lastHeartbeatText = '';
+ let lastPartial = '';
+-let outputBefore = '';
+ let responseSent = false;
+ const postedReplies = []; // хеши ответов, уже отправленных панели: один ответ не отдаётся дважды
+ let movedPosted = false; // событие «тихий переезд» для этого ожидания уже отправлено
+@@ -502,19 +501,6 @@ function makeAnchor(stripped) {
+   return head.slice(0, 40);
+ }
+ 
+-function selectedOutput() {
+-  // Текст последнего узла точного селектора ответа. Используется, только когда
+-  // cfg.outputSel задан в профиле.
+-  if (!cfg.outputSel) return '';
+-  try {
+-    const nodes = document.querySelectorAll(cfg.outputSel);
+-    const node = nodes[nodes.length - 1];
+-    return node ? String(node.innerText || node.textContent || '').trim().slice(0, 100000) : '';
+-  } catch {
+-    return '';
+-  }
+-}
+-
+ function noteComposer() {
+   const el = findComposer();
+   const text = composerText(el);
+@@ -535,7 +521,6 @@ function noteComposer() {
+       anchor = makeAnchor(previousComposer);
+       beforeSend = pendingBefore || new WeakSet(collectText().nodes);
+       beforeSendKeys = pendingKeys || collectBlockKeys();
+-      outputBefore = cfg.outputSel ? selectedOutput() : '';
+       responseSent = false;
+       movedPosted = false;
+       anchorLostAt = 0;
+@@ -896,17 +881,6 @@ function onQuiet() {
+       if (postedReplies.length > 40) postedReplies.shift();
+       responseSent = true;
+       post({ t: 'response', text: reply });
+-      return;
+-    }
+-    // Точный селектор ответа из профиля — если задан и текст узла изменился с момента
+-    // отправки. Начатый (незакрытый) '@@REPLY' значит, что узел ещё содержит
+-    // недописанный ответ, — ждём.
+-    if (cfg.outputSel && !hasOpenReply(pageText)) {
+-      const output = selectedOutput();
+-      if (output && output !== outputBefore) {
+-        responseSent = true;
+-        post({ t: 'response', text: output });
+-      }
+     }
+   }
+ }
+@@ -962,36 +936,6 @@ function scanReply(text) {
+   }
+ }
+ 
+-// Есть ли начатый, но не закрытый ответ: последняя строка-начало '@@REPLY', после
+-// которой нет '@@END' на отдельной строке. Модель ещё печатает — тишина не готовый
+-// ответ, и текст селектора ответов отправлять нельзя (узел содержит недописанное).
+-function hasOpenReply(text) {
+-  let probe = text.length;
+-  for (;;) {
+-    const at = text.lastIndexOf('@@REPLY', probe - 1);
+-    if (at < 0) return false;
+-    probe = at;
+-    const lineStart = text.lastIndexOf('\n', at) + 1;
+-    const lineEndAt = text.indexOf('\n', at);
+-    const line = text.slice(lineStart, lineEndAt < 0 ? text.length : lineEndAt);
+-    if (line.includes('@@END')) {
+-      if (!at) return false; // оба маркера в самой первой строке: раньше годной пары нет, поиск дальше стоит на нуле
+-      continue; // строка-инструкция, не начало реплики
+-    }
+-    if (!/^[\s>*_`~#-]*$/.test(line.slice(0, at - lineStart))) continue; // не в начале строки
+-    let p2 = lineEndAt < 0 ? text.length : lineEndAt + 1;
+-    for (;;) {
+-      const found = text.indexOf('@@END', p2);
+-      if (found < 0) return true; // закрытия нет — реплика ещё печатается
+-      const ls = text.lastIndexOf('\n', found) + 1;
+-      const le = text.indexOf('\n', found);
+-      const endLine = text.slice(ls, le < 0 ? text.length : le);
+-      if (/^[\s>*_`~#-]*@@END[\s>*_`~#-]*$/.test(endLine)) return false; // пара закрыта
+-      p2 = found + 5;
+-    }
+-  }
+-}
+-
+ function onActivity() {
+   lastActivityAt = Date.now();
+   stallGenerateAt = 0; // страница ожила: окно застойного ожидания начинается заново
+@@ -1283,15 +1227,6 @@ function pinBottom(tail) {
+ // ───────────── поручения панели ─────────────
+ 
+ const OPS = {
+-  checkOutput() {
+-    if (!cfg.outputSel) return { ok: true }; // без селектора — режим разницы текста, тоже работает
+-    try {
+-      document.querySelector(cfg.outputSel);
+-      return { ok: true };
+-    } catch {
+-      return { ok: false, error: 'invalid output selector' };
+-    }
+-  },
+   isGenerating() {
+     const roots = [document.body, ...Array.from(document.querySelectorAll('[aria-busy="true"], [data-testid*="stop" i], button[aria-label], button[title]'))];
+     for (const root of roots) {
+@@ -1413,7 +1348,6 @@ const OPS = {
+     anchor = makeAnchor(stripped);
+     beforeSend = pendingBefore || new WeakSet(collectText().nodes);
+     beforeSendKeys = pendingKeys || collectBlockKeys();
+-    outputBefore = cfg.outputSel ? selectedOutput() : '';
+     responseSent = false;
+     movedPosted = false;
+     anchorLostAt = 0;
+@@ -1497,7 +1431,9 @@ function onPickerClick(e) {
+   e.stopImmediatePropagation();
+   const el = e.target;
+   if (!el || el === pickerOverlay || el === pickerTip || el === pickerBanner) return;
+-  const selector = generateSelector(el);
++  // Для якоря клик поднимается к самой кнопке: иконочные кнопки отдают клики
++  // внутреннему svg/path, а судить о состоянии должен селектор самой кнопки.
++  const selector = generateSelector(el, pickerField === 'anchorSel');
+   const field = pickerField;
+   pickStop();
+   post({ t: 'picker-result', field, selector });
+@@ -1526,40 +1462,77 @@ function describeElement(el) {
+   return s.slice(0, 200);
+ }
+ 
+-function generateSelector(el) {
+-  // 1. ID — в [id="..."]
+-  if (el.id && /^[a-zA-Z][\w-]*$/.test(el.id)) {
+-    try { if (document.querySelectorAll(`[id="${CSS.escape(el.id)}"]`).length === 1) return `[id="${CSS.escape(el.id)}"]`; } catch {}
+-  }
+-  // 2. data-testid
+-  const testid = el.getAttribute('data-testid');
+-  if (testid) {
+-    const sel = `[data-testid="${CSS.escape(testid)}"]`;
+-    try { if (document.querySelectorAll(sel).length === 1) return sel; } catch {}
++/** Кликабельный предок точки клика. Иконочные кнопки (отправка, микрофон) отдают
++ * клики внутреннему svg или path, а судья состояния и селектор нужны самой кнопке:
++ * у неё aria-label и title, по ним пикер и строит селектор. */
++function clickableAncestor(el) {
++  return el.closest('button, [role="button"], input[type="submit"], input[type="button"]') || el;
++}
++
++function generateSelector(el, wantClickable = false) {
++  const target = wantClickable ? clickableAncestor(el) : el;
++  const tag = target.tagName.toLowerCase();
++  // Кандидаты в порядке убывания доверия: осмысленные атрибуты с человеческим текстом
++  // (aria-label, title, data-testid) надёжнее классов, которые сайты генерируют хешами
++  // и пересобирают при каждом обновлении. Каждый кандидат проверяется документом:
++  // он должен указывать именно на выбранный элемент; дубликаты («Отправить» стоит
++  // не в одном месте разметки) уточняются тегом и стабильным предком.
++  const candidates = [];
++  const add = (sel) => {
++    if (typeof sel === 'string' && sel.length > 0 && sel.length <= 300 && !candidates.includes(sel)) candidates.push(sel);
++  };
++  const attrSel = (name) => {
++    const value = target.getAttribute(name);
++    if (!value) return '';
++    return `[${name}="${CSS.escape(value)}"]`;
++  };
++  // Стабильный предок: id или data-testid сами уникальны на странице, поэтому
++  // «предок + признак» почти всегда однозначен.
++  let scope = '';
++  for (let node = target.parentElement; node && node !== document.documentElement; node = node.parentElement) {
++    if (node.id) { scope = `[id="${CSS.escape(node.id)}"]`; break; }
++    const testid = node.getAttribute('data-testid');
++    if (testid) { scope = `[data-testid="${CSS.escape(testid)}"]`; break; }
+   }
+-  // 3. aria-label
+-  const ariaLabel = el.getAttribute('aria-label');
+-  if (ariaLabel) {
+-    const sel = `[aria-label="${CSS.escape(ariaLabel)}"]`;
+-    try { if (document.querySelectorAll(sel).length === 1) return sel; } catch {}
++  for (const name of ['data-testid', 'aria-label', 'title']) {
++    const sel = attrSel(name);
++    if (!sel) continue;
++    add(sel); // [aria-label="Отправить"]
++    add(tag + sel); // button[aria-label="Отправить"] — уточнение при дубликатах
++    if (scope) add(`${scope} ${tag}${sel}`);
+   }
+-  // 4. Класс — в [class*="..."], стабильная часть без динамического хеша.
+-  //    styled-components: Name__Sub-sc-hash-N → берём Name__Sub
+-  //    CSS modules: name__hash → берём name
+-  if (el.className && typeof el.className === 'string') {
+-    const classes = el.className.trim().split(/\s+/).filter(c => c && /^[a-zA-Z_-]/.test(c));
++  if (target.id && /^[a-zA-Z][\w-]*$/.test(target.id)) add(`[id="${CSS.escape(target.id)}"]`);
++  // Класс — стабильная часть без динамического хеша:
++  // styled-components: Name__Sub-sc-hash-N → Name__Sub; CSS modules: name__hash → name.
++  if (target.className && typeof target.className === 'string') {
++    const classes = target.className.trim().split(/\s+/).filter((cls) => cls && /^[a-zA-Z_-]/.test(cls));
+     for (const cls of classes) {
+       const stable = stableClassPart(cls);
+       if (!stable) continue;
+       const sel = `[class*="${CSS.escape(stable)}"]`;
+-      try { if (document.querySelectorAll(sel).length === 1) return sel; } catch {}
++      add(sel);
++      add(tag + sel);
++      if (scope) add(`${scope} ${tag}${sel}`);
+     }
+   }
+-  // 5. Путь от ближайшего элемента с ID/testid/class
++  // Первый проход: уникальный и точно указывающий на выбранный элемент — сразу его.
++  // Второй: неуникальный годен, только если выбранный элемент — первый матч
++  // (по нему судят queryAll(...)[0]: первым стоит видимый, а не скрытый дубликат).
++  let firstMatch = '';
++  for (const sel of candidates) {
++    let found;
++    try { found = Array.from(document.querySelectorAll(sel)); } catch { continue; }
++    if (!found.includes(target)) continue;
++    if (found.length === 1) return sel;
++    if (!firstMatch && found[0] === target) firstMatch = sel;
++  }
++  if (firstMatch) return firstMatch;
++  // Структурный путь — последний ресурс: от ближайшего «опознаваемого» предка
++  // (id, testid, стабильный класс) вниз по nth-child.
+   const parts = [];
+-  let current = el;
++  let current = target;
+   while (current && current !== document.documentElement) {
+-    let sel = current.tagName.toLowerCase();
++    let part = current.tagName.toLowerCase();
+     if (current.id && /^[a-zA-Z][\w-]*$/.test(current.id)) {
+       parts.unshift(`[id="${CSS.escape(current.id)}"]`);
+       break;
+@@ -1569,22 +1542,20 @@ function generateSelector(el) {
+       parts.unshift(`[data-testid="${CSS.escape(testid2)}"]`);
+       break;
+     }
+-    // Пытаемся использовать стабильный класс
+     if (current.className && typeof current.className === 'string') {
+-      const classes = current.className.trim().split(/\s+/).filter(c => c && /^[a-zA-Z_-]/.test(c));
+-      const stable = classes.map(stableClassPart).find(s => s);
++      const classes = current.className.trim().split(/\s+/).filter((cls) => cls && /^[a-zA-Z_-]/.test(cls));
++      const stable = classes.map(stableClassPart).find(Boolean);
+       if (stable) {
+         parts.unshift(`[class*="${CSS.escape(stable)}"]`);
+         break;
+       }
+     }
+-    // nth-child как последний ресурс
+     const parent = current.parentElement;
+     if (parent && parent.children.length > 1) {
+       const index = Array.from(parent.children).indexOf(current) + 1;
+-      sel += `:nth-child(${index})`;
++      part += `:nth-child(${index})`;
+     }
+-    parts.unshift(sel);
++    parts.unshift(part);
+     current = parent;
+   }
+   return parts.join(' > ');
+@@ -1614,11 +1585,9 @@ function onHostMessage(event) {
+   if (!message || typeof message !== 'object') return;
+   if (message.t === 'cfg') {
+     if (Number.isFinite(message.quietMs)) cfg.quietMs = Math.min(20000, Math.max(300, message.quietMs));
+-    cfg.inputSel = typeof message.inputSel === 'string' ? message.inputSel.slice(0, 300) : '';
+     cfg.sendSel = typeof message.sendSel === 'string' ? message.sendSel.slice(0, 300) : '';
+     cfg.anchorSel = typeof message.anchorSel === 'string' ? message.anchorSel.slice(0, 300) : '';
+     if (Number.isFinite(message.startId)) sessionFloor = Math.max(0, Math.round(message.startId)); // пол нумерации для якорного приёма
+-    cfg.outputSel = typeof message.outputSel === 'string' ? message.outputSel.slice(0, 300) : '';
+     cfg.hideSelectors = typeof message.hideSelectors === 'string' ? message.hideSelectors.slice(0, 2000) : '';
+     cfg.endMark = typeof message.endMark === 'string' ? message.endMark.slice(0, 80) : '';
+     cfg.endMarkRequired = message.endMarkRequired === true;
+diff --git a/web/agent/agent.src.js b/web/agent/agent.src.js
+index f94a389..64ebff4 100644
+--- a/web/agent/agent.src.js
++++ b/web/agent/agent.src.js
+@@ -22,7 +22,10 @@ const post = (() => {
+   };
+ })();
+ 
+-const cfg = { quietMs: 1500, inputSel: '', sendSel: '', anchorSel: '', outputSel: '', hideSelectors: '', endMark: '' };
++// Поля ввода и ответов селекторов больше нет (Раунд 54): поле всегда находится
++// автопоиском, ответы парсятся по видимому тексту. Приём ответа — по кнопке-якорю
++// (главный сигнал), маркеру конца из инструкции и спасению на застое.
++const cfg = { quietMs: 1500, sendSel: '', anchorSel: '', hideSelectors: '', endMark: '' };
+ let hideSelectorList = [];
+ const hiddenElements = new Map();
+ 
+@@ -193,11 +196,8 @@ function queryAll(selector, root, out) {
+ }
+ 
+ function findComposer() {
+-  if (cfg.inputSel) {
+-    const picked = queryAll(cfg.inputSel, document, [])[0];
+-    composer = picked && isVisible(picked) ? picked : null;
+-    return composer;
+-  }
++  // Селектора поля ввода больше нет (Раунд 54): поле всегда находится автопоиском —
++  // он на всех сайтах справляется, а ручной селектор только ломался.
+   if (composer && isVisible(composer) && isEditable(composer)) return composer;
+   if (lastFocused && isVisible(lastFocused) && isEditable(lastFocused)) {
+     composer = lastFocused;
+@@ -381,7 +381,6 @@ let scanTimer = 0;
+ let heartbeatTimer = 0;
+ let lastHeartbeatText = '';
+ let lastPartial = '';
+-let outputBefore = '';
+ let responseSent = false;
+ const postedReplies = []; // хеши ответов, уже отправленных панели: один ответ не отдаётся дважды
+ let movedPosted = false; // событие «тихий переезд» для этого ожидания уже отправлено
+@@ -411,19 +410,6 @@ function makeAnchor(stripped) {
+   return head.slice(0, 40);
+ }
+ 
+-function selectedOutput() {
+-  // Текст последнего узла точного селектора ответа. Используется, только когда
+-  // cfg.outputSel задан в профиле.
+-  if (!cfg.outputSel) return '';
+-  try {
+-    const nodes = document.querySelectorAll(cfg.outputSel);
+-    const node = nodes[nodes.length - 1];
+-    return node ? String(node.innerText || node.textContent || '').trim().slice(0, 100000) : '';
+-  } catch {
+-    return '';
+-  }
+-}
+-
+ function noteComposer() {
+   const el = findComposer();
+   const text = composerText(el);
+@@ -444,7 +430,6 @@ function noteComposer() {
+       anchor = makeAnchor(previousComposer);
+       beforeSend = pendingBefore || new WeakSet(collectText().nodes);
+       beforeSendKeys = pendingKeys || collectBlockKeys();
+-      outputBefore = cfg.outputSel ? selectedOutput() : '';
+       responseSent = false;
+       movedPosted = false;
+       anchorLostAt = 0;
+@@ -805,17 +790,6 @@ function onQuiet() {
+       if (postedReplies.length > 40) postedReplies.shift();
+       responseSent = true;
+       post({ t: 'response', text: reply });
+-      return;
+-    }
+-    // Точный селектор ответа из профиля — если задан и текст узла изменился с момента
+-    // отправки. Начатый (незакрытый) '@@REPLY' значит, что узел ещё содержит
+-    // недописанный ответ, — ждём.
+-    if (cfg.outputSel && !hasOpenReply(pageText)) {
+-      const output = selectedOutput();
+-      if (output && output !== outputBefore) {
+-        responseSent = true;
+-        post({ t: 'response', text: output });
+-      }
+     }
+   }
+ }
+@@ -871,36 +845,6 @@ function scanReply(text) {
+   }
+ }
+ 
+-// Есть ли начатый, но не закрытый ответ: последняя строка-начало '@@REPLY', после
+-// которой нет '@@END' на отдельной строке. Модель ещё печатает — тишина не готовый
+-// ответ, и текст селектора ответов отправлять нельзя (узел содержит недописанное).
+-function hasOpenReply(text) {
+-  let probe = text.length;
+-  for (;;) {
+-    const at = text.lastIndexOf('@@REPLY', probe - 1);
+-    if (at < 0) return false;
+-    probe = at;
+-    const lineStart = text.lastIndexOf('\n', at) + 1;
+-    const lineEndAt = text.indexOf('\n', at);
+-    const line = text.slice(lineStart, lineEndAt < 0 ? text.length : lineEndAt);
+-    if (line.includes('@@END')) {
+-      if (!at) return false; // оба маркера в самой первой строке: раньше годной пары нет, поиск дальше стоит на нуле
+-      continue; // строка-инструкция, не начало реплики
+-    }
+-    if (!/^[\s>*_`~#-]*$/.test(line.slice(0, at - lineStart))) continue; // не в начале строки
+-    let p2 = lineEndAt < 0 ? text.length : lineEndAt + 1;
+-    for (;;) {
+-      const found = text.indexOf('@@END', p2);
+-      if (found < 0) return true; // закрытия нет — реплика ещё печатается
+-      const ls = text.lastIndexOf('\n', found) + 1;
+-      const le = text.indexOf('\n', found);
+-      const endLine = text.slice(ls, le < 0 ? text.length : le);
+-      if (/^[\s>*_`~#-]*@@END[\s>*_`~#-]*$/.test(endLine)) return false; // пара закрыта
+-      p2 = found + 5;
+-    }
+-  }
+-}
+-
+ function onActivity() {
+   lastActivityAt = Date.now();
+   stallGenerateAt = 0; // страница ожила: окно застойного ожидания начинается заново
+@@ -1192,15 +1136,6 @@ function pinBottom(tail) {
+ // ───────────── поручения панели ─────────────
+ 
+ const OPS = {
+-  checkOutput() {
+-    if (!cfg.outputSel) return { ok: true }; // без селектора — режим разницы текста, тоже работает
+-    try {
+-      document.querySelector(cfg.outputSel);
+-      return { ok: true };
+-    } catch {
+-      return { ok: false, error: 'invalid output selector' };
+-    }
+-  },
+   isGenerating() {
+     const roots = [document.body, ...Array.from(document.querySelectorAll('[aria-busy="true"], [data-testid*="stop" i], button[aria-label], button[title]'))];
+     for (const root of roots) {
+@@ -1322,7 +1257,6 @@ const OPS = {
+     anchor = makeAnchor(stripped);
+     beforeSend = pendingBefore || new WeakSet(collectText().nodes);
+     beforeSendKeys = pendingKeys || collectBlockKeys();
+-    outputBefore = cfg.outputSel ? selectedOutput() : '';
+     responseSent = false;
+     movedPosted = false;
+     anchorLostAt = 0;
+@@ -1406,7 +1340,9 @@ function onPickerClick(e) {
+   e.stopImmediatePropagation();
+   const el = e.target;
+   if (!el || el === pickerOverlay || el === pickerTip || el === pickerBanner) return;
+-  const selector = generateSelector(el);
++  // Для якоря клик поднимается к самой кнопке: иконочные кнопки отдают клики
++  // внутреннему svg/path, а судить о состоянии должен селектор самой кнопки.
++  const selector = generateSelector(el, pickerField === 'anchorSel');
+   const field = pickerField;
+   pickStop();
+   post({ t: 'picker-result', field, selector });
+@@ -1435,40 +1371,77 @@ function describeElement(el) {
+   return s.slice(0, 200);
+ }
+ 
+-function generateSelector(el) {
+-  // 1. ID — в [id="..."]
+-  if (el.id && /^[a-zA-Z][\w-]*$/.test(el.id)) {
+-    try { if (document.querySelectorAll(`[id="${CSS.escape(el.id)}"]`).length === 1) return `[id="${CSS.escape(el.id)}"]`; } catch {}
+-  }
+-  // 2. data-testid
+-  const testid = el.getAttribute('data-testid');
+-  if (testid) {
+-    const sel = `[data-testid="${CSS.escape(testid)}"]`;
+-    try { if (document.querySelectorAll(sel).length === 1) return sel; } catch {}
++/** Кликабельный предок точки клика. Иконочные кнопки (отправка, микрофон) отдают
++ * клики внутреннему svg или path, а судья состояния и селектор нужны самой кнопке:
++ * у неё aria-label и title, по ним пикер и строит селектор. */
++function clickableAncestor(el) {
++  return el.closest('button, [role="button"], input[type="submit"], input[type="button"]') || el;
++}
++
++function generateSelector(el, wantClickable = false) {
++  const target = wantClickable ? clickableAncestor(el) : el;
++  const tag = target.tagName.toLowerCase();
++  // Кандидаты в порядке убывания доверия: осмысленные атрибуты с человеческим текстом
++  // (aria-label, title, data-testid) надёжнее классов, которые сайты генерируют хешами
++  // и пересобирают при каждом обновлении. Каждый кандидат проверяется документом:
++  // он должен указывать именно на выбранный элемент; дубликаты («Отправить» стоит
++  // не в одном месте разметки) уточняются тегом и стабильным предком.
++  const candidates = [];
++  const add = (sel) => {
++    if (typeof sel === 'string' && sel.length > 0 && sel.length <= 300 && !candidates.includes(sel)) candidates.push(sel);
++  };
++  const attrSel = (name) => {
++    const value = target.getAttribute(name);
++    if (!value) return '';
++    return `[${name}="${CSS.escape(value)}"]`;
++  };
++  // Стабильный предок: id или data-testid сами уникальны на странице, поэтому
++  // «предок + признак» почти всегда однозначен.
++  let scope = '';
++  for (let node = target.parentElement; node && node !== document.documentElement; node = node.parentElement) {
++    if (node.id) { scope = `[id="${CSS.escape(node.id)}"]`; break; }
++    const testid = node.getAttribute('data-testid');
++    if (testid) { scope = `[data-testid="${CSS.escape(testid)}"]`; break; }
+   }
+-  // 3. aria-label
+-  const ariaLabel = el.getAttribute('aria-label');
+-  if (ariaLabel) {
+-    const sel = `[aria-label="${CSS.escape(ariaLabel)}"]`;
+-    try { if (document.querySelectorAll(sel).length === 1) return sel; } catch {}
++  for (const name of ['data-testid', 'aria-label', 'title']) {
++    const sel = attrSel(name);
++    if (!sel) continue;
++    add(sel); // [aria-label="Отправить"]
++    add(tag + sel); // button[aria-label="Отправить"] — уточнение при дубликатах
++    if (scope) add(`${scope} ${tag}${sel}`);
+   }
+-  // 4. Класс — в [class*="..."], стабильная часть без динамического хеша.
+-  //    styled-components: Name__Sub-sc-hash-N → берём Name__Sub
+-  //    CSS modules: name__hash → берём name
+-  if (el.className && typeof el.className === 'string') {
+-    const classes = el.className.trim().split(/\s+/).filter(c => c && /^[a-zA-Z_-]/.test(c));
++  if (target.id && /^[a-zA-Z][\w-]*$/.test(target.id)) add(`[id="${CSS.escape(target.id)}"]`);
++  // Класс — стабильная часть без динамического хеша:
++  // styled-components: Name__Sub-sc-hash-N → Name__Sub; CSS modules: name__hash → name.
++  if (target.className && typeof target.className === 'string') {
++    const classes = target.className.trim().split(/\s+/).filter((cls) => cls && /^[a-zA-Z_-]/.test(cls));
+     for (const cls of classes) {
+       const stable = stableClassPart(cls);
+       if (!stable) continue;
+       const sel = `[class*="${CSS.escape(stable)}"]`;
+-      try { if (document.querySelectorAll(sel).length === 1) return sel; } catch {}
++      add(sel);
++      add(tag + sel);
++      if (scope) add(`${scope} ${tag}${sel}`);
+     }
+   }
+-  // 5. Путь от ближайшего элемента с ID/testid/class
++  // Первый проход: уникальный и точно указывающий на выбранный элемент — сразу его.
++  // Второй: неуникальный годен, только если выбранный элемент — первый матч
++  // (по нему судят queryAll(...)[0]: первым стоит видимый, а не скрытый дубликат).
++  let firstMatch = '';
++  for (const sel of candidates) {
++    let found;
++    try { found = Array.from(document.querySelectorAll(sel)); } catch { continue; }
++    if (!found.includes(target)) continue;
++    if (found.length === 1) return sel;
++    if (!firstMatch && found[0] === target) firstMatch = sel;
++  }
++  if (firstMatch) return firstMatch;
++  // Структурный путь — последний ресурс: от ближайшего «опознаваемого» предка
++  // (id, testid, стабильный класс) вниз по nth-child.
+   const parts = [];
+-  let current = el;
++  let current = target;
+   while (current && current !== document.documentElement) {
+-    let sel = current.tagName.toLowerCase();
++    let part = current.tagName.toLowerCase();
+     if (current.id && /^[a-zA-Z][\w-]*$/.test(current.id)) {
+       parts.unshift(`[id="${CSS.escape(current.id)}"]`);
+       break;
+@@ -1478,22 +1451,20 @@ function generateSelector(el) {
+       parts.unshift(`[data-testid="${CSS.escape(testid2)}"]`);
+       break;
+     }
+-    // Пытаемся использовать стабильный класс
+     if (current.className && typeof current.className === 'string') {
+-      const classes = current.className.trim().split(/\s+/).filter(c => c && /^[a-zA-Z_-]/.test(c));
+-      const stable = classes.map(stableClassPart).find(s => s);
++      const classes = current.className.trim().split(/\s+/).filter((cls) => cls && /^[a-zA-Z_-]/.test(cls));
++      const stable = classes.map(stableClassPart).find(Boolean);
+       if (stable) {
+         parts.unshift(`[class*="${CSS.escape(stable)}"]`);
+         break;
+       }
+     }
+-    // nth-child как последний ресурс
+     const parent = current.parentElement;
+     if (parent && parent.children.length > 1) {
+       const index = Array.from(parent.children).indexOf(current) + 1;
+-      sel += `:nth-child(${index})`;
++      part += `:nth-child(${index})`;
+     }
+-    parts.unshift(sel);
++    parts.unshift(part);
+     current = parent;
+   }
+   return parts.join(' > ');
+@@ -1523,11 +1494,9 @@ function onHostMessage(event) {
+   if (!message || typeof message !== 'object') return;
+   if (message.t === 'cfg') {
+     if (Number.isFinite(message.quietMs)) cfg.quietMs = Math.min(20000, Math.max(300, message.quietMs));
+-    cfg.inputSel = typeof message.inputSel === 'string' ? message.inputSel.slice(0, 300) : '';
+     cfg.sendSel = typeof message.sendSel === 'string' ? message.sendSel.slice(0, 300) : '';
+     cfg.anchorSel = typeof message.anchorSel === 'string' ? message.anchorSel.slice(0, 300) : '';
+     if (Number.isFinite(message.startId)) sessionFloor = Math.max(0, Math.round(message.startId)); // пол нумерации для якорного приёма
+-    cfg.outputSel = typeof message.outputSel === 'string' ? message.outputSel.slice(0, 300) : '';
+     cfg.hideSelectors = typeof message.hideSelectors === 'string' ? message.hideSelectors.slice(0, 2000) : '';
+     cfg.endMark = typeof message.endMark === 'string' ? message.endMark.slice(0, 80) : '';
+     cfg.endMarkRequired = message.endMarkRequired === true;
+diff --git a/web/panel/app.js b/web/panel/app.js
+index 435ab4a..290e84c 100644
+--- a/web/panel/app.js
++++ b/web/panel/app.js
+@@ -11,13 +11,13 @@ const clipMiddle = (text, head = 4000, tail = 2000) => (text.length <= head + ta
+ const ANCHOR_HELP = [
+   'Кнопка-якорь — это кнопка на странице чата, по которой ChatHands видит, что модель закончила отвечать и ждёт ввода. Это кнопка состояния покоя при ПУСТОМ поле: чаще всего кнопка голосового набора (микрофон), на некоторых сайтах — кнопка отправки. Пока модель отвечает, такой кнопки на месте нет или она не активна.',
+   '',
+-  'Якорь — главный сигнал приёма ответа: страница сама постоянно проверяет кнопку, и как только та объявила готовность при пустом поле, ответ разбирается немедленно — ищется блок команды с новым номером (номера растут от старта инструкции), и он выполняется. Якорь же и точность отправки: текст вставляется, только когда страница ждёт ввода, поэтому диалог не перебивается.',
++  'Якорь — ЕДИНСТВЕННЫЙ главный сигнал приёма ответа (Раунд 54): страница сама постоянно проверяет кнопку, и как только та объявила готовность при пустом поле, ответ разбирается немедленно — ищется блок команды с новым номером (номера растут от старта инструкции), и он выполняется. Запасные сигналы — маркер конца из инструкции (@@END — модель сама сообщает о конце) и спасение на застое: они включаются, только когда якорь не может судить (сайт не меняет состояние кнопки, например обновлённый Qwen).',
+   '',
+-  'Если селектор якоря не находит кнопку (сайт обновился, переставил разговор), приём не умирает: судить начинают кнопки у поля ввода (микрофон или отправка при пустом поле), а запасные пути — маркер конца из инструкции, пауза тишины, застой — работают как работали.',
++  'Если селектор якоря не находит кнопку (сайт обновился, переставил разговор), приём не умирает: судить начинают кнопки у поля ввода (микрофон или отправка при пустом поле).',
+   '',
+-  'Как выбрать: выберите модель в списке сверху и раскройте подменю «Якорь» (строка под списком, как строка адреса) — нажмите «выбрать» и кликните на странице чата кнопку, которая видна и активна, когда поле пусто и модель молчит (голосового набора или отправки). Селектор можно вписать и руками — Enter запоминает его за подключением. В карточке «Общение двух моделей» у каждого участника есть своя кнопка «Якорь».',
++  'Как выбрать: выберите модель в списке сверху и раскройте подменю «Якорь» (строка под списком, как строка адреса) — нажмите «выбрать» и кликните на странице чата кнопку, которая видна и активна, когда поле пусто и модель молчит (голосового набора или отправки). Пикер сам поднимается от иконки к самой кнопке и понимает aria-label («Отправить») — обычные надписи берутся, сгенерированные классы отсекаются. Селектор можно вписать и руками — Enter запоминает его за подключением. В карточке «Общение двух моделей» у каждого участника есть своя кнопка «Якорь».',
+   '',
+-  'Якорь сохраняется в настройках подключения насовсем — повторный выбор перезаписывает его (при сбоях просто перевыберите: об этом напоминают и сообщения об ошибках). Действующий селектор виден в самом подменю рядом с кнопкой выбора.',
++  'Якорь обязателен для диалога моделей: без него диалог не стартует. Для режима задач якорь настоятельно рекомендуется: без него приём опирается только на маркер конца и тайминги. Якорь сохраняется в настройках подключения насовсем — повторный выбор перезаписывает его (при сбоях просто перевыберите). Действующий селектор виден в самом подменю рядом с кнопкой выбора.',
+ ].join('\n');
+ 
+ /** Аргументы шага для раздела «подробности». То, что исполняется и запускается, показывается целиком. */
+@@ -187,7 +187,7 @@ export function startApp({ engine, root }) {
+         : selected
+           ? h('div', { class: 'row' },
+               button('Якорь', 'anchor-edit', () => { ui.anchorEdit = true; render(); }, { class: 'top-fixed', title: 'Кнопка-якорь для этого подключения — главная примета приёма ответа: кнопка, видимая и активная при пустом поле (микрофон или отправка). Раскрыть подменю: выбрать кликом по странице или вписать селектор.', disabled: state.conversation.active }),
+-              h('div', { class: 'url grow', title: anchorSel, text: anchorSel ? `✓ ${anchorSel}` : 'не задан — приём ответа по маркеру конца и общим приметам; раскройте и нажмите «выбрать»' }))
++              h('div', { class: 'url grow', title: anchorSel, text: anchorSel ? `✓ ${anchorSel}` : 'не задан — якорь главный сигнал приёма ответа: раскройте и нажмите «выбрать»' }))
+           : null,
+ 
+       ui.urlEdit
+@@ -287,7 +287,7 @@ export function startApp({ engine, root }) {
+         h('span', { text: 'Общение двух моделей' }),
+         helpDot('Общение двух моделей: как это работает', councilMode
+           ? `Совет: каждая модель отвечает указанное число раз (чётное), затем первая формулирует итоговую склонность.${state.settings.councilRoles ? ' Включены противоположные роли: модели спорят «за» и «против», на середине спора роли меняются — каждая проверяет и чужую точку зрения.' : ''} Каждый ход передаётся полный контекст: тема, роли и все предыдущие реплики. Кнопка «Сброс» начинает обсуждение с нуля: страницы моделей открываются заново, и старый разговор сайта не подтягивается в новый запрос; без сброса модели продолжают прежние беседы.`
+-          : 'Для каждого подключения укажите CSS-селектор ответа в настройках профиля. Первый ход: полный промпт с темой и ролями. Последующие ходы: только последняя реплика с подписью автора — модели воспринимают это как обычный чат. Первая модель начинает, затем ответы чередуются.')),
++          : 'Каждой модели нужен якорь (кнопка «Якорь» рядом со списком или подменю в главном меню): по нему панель видит, что модель закончила ответ и ждёт ввода — без якоря диалог не стартует. Реплики передаются по маркерам @@REPLY/@@END из инструкции. Первый ход: полный промпт с темой и ролями. Последующие ходы: только последняя реплика с подписью автора — модели воспринимают это как обычный чат.')),
+       (() => {
+         const pa = state.profiles.find((p) => p.id === state.settings.dialogueProfileA);
+         const pb = state.profiles.find((p) => p.id === state.settings.dialogueProfileB);
+@@ -543,6 +543,7 @@ export function startApp({ engine, root }) {
+         const picked = state.pickerResult;
+         ui.pickerSeen = picked.seq;
+         if (picked.field === 'hideSelectors') draft.hideSelectors = draft.hideSelectors ? `${draft.hideSelectors}, ${picked.selector}` : picked.selector;
++        else if (picked.field === 'sendSel') draft.sendSel = picked.selector;
+       }
+       const editorPick = (pickField) => button('выбрать', `editor-pick-${pickField}`, () => engine.pickAnchor({ mode: 'editor', field: pickField, url: draft.url, profileId: draft.isNew ? '' : draft.id }), { class: 'secondary' });
+       const input = (key, extra = {}) => h('input', { type: 'text', value: String(draft[key] ?? ''), name: key, oninput: (event) => {
+@@ -583,13 +584,10 @@ export function startApp({ engine, root }) {
+         field('Название', input('name')),
+         field('Адрес сайта чата', input('url', { placeholder: 'https://…' })),
+         // Скрытие элементов («наш uBlock») выбирается кликом по странице чата — кнопка
+-        // выбора прикреплена к полю. Якорь теперь в главном меню: подменю «Якорь» под
+-        // списком подключений, там он на виду у каждой модели.
++        // выбора прикреплена к полю. Якорь — в главном меню: подменю «Якорь» под
++        // списком подключений. Усилителей больше нет (Раунд 54): поле ввода и кнопка
++        // отправки ищутся автоматически, ответы парсятся по видимому тексту.
+         field('Скрывать элементы (CSS-селекторы)', h('div', { class: 'field-inline' }, input('hideSelectors'), editorPick('hideSelectors')), 'Несколько селекторов через запятую, в одну строку; применяется только к этому подключению. Кнопка «выбрать» дописывает селектор элемента, кликнутого на странице чата: динамические части класса отсекаются, остаётся стабильная. Тот же выбор есть в шапке панели — кнопка «Скрыть».'),
+-        // Якорь переехал в главное меню: подменю «Якорь» под списком подключений — там он
+-        // на виду у каждой модели, а приём ответов опирается на него в первую очередь.
+-        field('Селектор поля ввода', input('inputSel'), 'Пусто — поле ищется автоматически.'),
+-        field('CSS-селектор ответов ИИ', input('outputSel'), 'Для режимов «Общение» и «Совет»: укажите элементы с текстом ответа.'),
+         field('Как вставлять текст', pick('insert', [['cdp', 'как набор с клавиатуры (средствами браузера)'], ['dom', 'прямой записью в поле']])),
+         field('Как нажимать «Отправить»', pick('send', [['enter', 'клавишей Enter (запасная — кнопка)'], ['click', 'кнопкой отправки (запасной — Enter)'], ['button', 'только кнопкой, без запасного Enter']]), 'ChatHands сам отправляет вставленный текст. «Enter» и «кнопкой отправки» — основной способ; не сработал — пробуется запасной. «Только кнопкой» — для сайтов, где Enter вставляет перенос строки или не отправляет.'),
+         field('Кнопка отправки (CSS-селектор)', h('div', { class: 'field-inline' }, input('sendSel'), editorPick('sendSel')), 'Уточнение для автопоиска: нажмите «выбрать» и кликните на странице чата кнопку отправки — она появляется, когда в поле есть текст (на некоторых сайтах она похожа на кнопку-якорь, но сменяет голосовой набор только после ввода). Пусто — кнопка ищется рядом с полем ввода автоматически.'),
+@@ -694,7 +692,7 @@ export function startApp({ engine, root }) {
+         sortedProfiles(s.profileSort).map(profileRow),
+         h('div', { class: 'row wrap' },
+           button('Добавить', 'profile-add', () => {
+-            ui.editing = { id: '', name: '', url: 'https://', inputSel: '', sendSel: '', anchorSel: '', outputSel: '', hideSelectors: '', insert: 'cdp', send: 'enter', quietMs: 1500, added: Date.now(), isNew: true };
++            ui.editing = { id: '', name: '', url: 'https://', sendSel: '', anchorSel: '', hideSelectors: '', insert: 'cdp', send: 'enter', quietMs: 1500, added: Date.now(), isNew: true };
+             repaint();
+           }, { class: 'primary' }),
+           button('Вернуть стандартный список', 'profile-reset', () => engine.resetProfiles().then(repaint), { class: 'warning' })),
+diff --git a/web/shared/engine.js b/web/shared/engine.js
+index 5e73ac1..b3fc3ae 100644
+--- a/web/shared/engine.js
++++ b/web/shared/engine.js
+@@ -186,15 +186,15 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
+     const anchorSel = effectiveAnchor(state.settings.profileId);
+     if (!current) {
+       // Быстрая проверка: страница открыта вставкой адреса, подключение не выбрано.
+-      // Пустые селекторы = встроенное поведение сценария страницы (автопоиск поля,
+-      // кнопки и ответов), но сессионные скрытия и якорь доезжают до страницы.
+-      host.call('chat.post', JSON.stringify({ t: 'cfg', quietMs: PROFILE_DEFAULTS.quietMs, inputSel: '', sendSel: '', anchorSel, outputSel: '', hideSelectors, startId: sessionStartId, endMark: replyToken ? `@@END(${replyToken})` : '', endMarkRequired: Boolean(replyToken) })).catch(() => {});
++      // Пустые селекторы = встроенное поведение сценария страницы (автопоиск поля
++      // и кнопки), но сессионные скрытия и якорь доезжают до страницы.
++      host.call('chat.post', JSON.stringify({ t: 'cfg', quietMs: PROFILE_DEFAULTS.quietMs, sendSel: '', anchorSel, hideSelectors, startId: sessionStartId, endMark: replyToken ? `@@END(${replyToken})` : '', endMarkRequired: Boolean(replyToken) })).catch(() => {});
+       return;
+     }
+     // Маркер конца ответа один для всех режимов: с инструкцией — персональный с кодом
+     // (тогда без него ответ не считается готовым), без неё — общий @@END (только
+     // ускоритель: модель, которой его не заказывали, вправе его не писать).
+-    host.call('chat.post', JSON.stringify({ t: 'cfg', quietMs: current.quietMs, inputSel: current.inputSel, sendSel: current.sendSel, anchorSel, outputSel: current.outputSel, hideSelectors, startId: sessionStartId, endMark: replyToken ? `@@END(${replyToken})` : '@@END', endMarkRequired: Boolean(replyToken) })).catch(() => {});
++    host.call('chat.post', JSON.stringify({ t: 'cfg', quietMs: current.quietMs, sendSel: current.sendSel, anchorSel, hideSelectors, startId: sessionStartId, endMark: replyToken ? `@@END(${replyToken})` : '@@END', endMarkRequired: Boolean(replyToken) })).catch(() => {});
+   }
+ 
+   /** Полный список скрываемых элементов для страницы: сессионный (быстрая проверка) плюс
+@@ -955,13 +955,11 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
+     // это гарантирует, что поле ввода на странице появилось, до того как звать sendText.
+     // Сайты часто делают редирект при загрузке (example.com/ → example.com/chat): каждый
+     // редирект вызывает новый hello, который отклоняет ожидающие запросы к агенту. Если
+-    // checkOutput или prepare упали с no_agent — это редирект, а не ошибка: продолжаем ждать.
++    // prepare упал с no_agent — это редирект, а не ошибка: продолжаем ждать.
+     for (let elapsed = 0; elapsed < 120000; elapsed += 250) {
+       if (run !== dialogueRun || !state.conversation.active) throw new HandsError('stopped', 'диалог остановлен');
+       if (state.chat.agent) {
+         try {
+-          const checked = await agent('checkOutput');
+-          if (!checked.ok) throw new HandsError('bad_output_selector', `неверный CSS-селектор ответов в профиле «${target.name}»`);
+           const ready = await agent('prepare');
+           if (ready.found) return target;
+         } catch (err) {
+@@ -988,14 +986,14 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
+         responseQuietResolve = null;
+         callback(value);
+       };
+-      const timeout = setTimeout(() => finish(reject, new HandsError('response_timeout', 'ответ не найден за 15 минут: проверьте CSS-селектор ответов в настройках подключения — возможно, сайт изменился')), 15 * 60 * 1000);
++      const timeout = setTimeout(() => finish(reject, new HandsError('response_timeout', 'ответ не найден за 15 минут: проверьте якорь модели в главном меню (подменю «Якорь») и обновите вкладку чата — возможно, сайт изменился')), 15 * 60 * 1000);
+       responseResolve = (text) => finish(resolve, text);
+       responseReject = (error) => finish(reject, error);
+       // Тихий таймаут: страница затихла, но ответ не найден — предупреждаем пользователя.
+       responseQuietResolve = () => {
+         if (settled) return;
+         quietTimer = setTimeout(() => {
+-          if (!settled) notice('warn', 'Страница затихла, но ответ не обнаружен. Проверьте CSS-селектор ответов в настройках подключения — возможно, он не находит элемент.');
++          if (!settled) notice('warn', 'Страница затихла, но ответ не обнаружен. Проверьте якорь модели в главном меню (подменю «Якорь») — возможно, он больше не находит кнопку.');
+         }, 15000);
+       };
+       if (run !== dialogueRun || !state.conversation.active) {
+@@ -1098,8 +1096,13 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
+       notice('warn', 'Выберите два разных подключения для моделей.');
+       return false;
+     }
+-    if (!first.outputSel || !second.outputSel) {
+-      notice('info', 'Селектор ответов не задан — будет использован режим маркеров @@REPLY. Модели получат инструкцию оборачивать ответ в маркеры.');
++    // Якорь для диалога обязателен (Раунд 54): приём реплик опирается на готовность
++    // страницы — кнопка состояния покоя вернулась при пустом поле. Без якоря реплика
++    // искалась бы только по маркерам и таймингам, и диалог на свежих сайтах молча висел.
++    const missing = [first, second].filter((item) => !effectiveAnchor(item.id));
++    if (missing.length) {
++      notice('warn', `Якорь обязателен: для ${missing.map((item) => `«${item.name}»`).join(' и ')} он не задан. Выберите модель в списке сверху, раскройте подменю «Якорь» и нажмите «выбрать» — кликните кнопку на странице чата, которая видна и активна при пустом поле (голосового набора или отправки).`);
++      return false;
+     }
+     const run = ++dialogueRun;
+     const councilReplies = isCouncil ? state.settings.councilReplies : 1;
+@@ -1412,16 +1415,17 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
+   let pickerSeq = 0;
+   /**
+    * Выбор кнопки-якоря или скрываемого элемента кликом на странице чата.
+-   * @param {{mode?: 'session'|'editor', remember?: boolean, field?: 'anchorSel'|'hideSelectors'}} [options]
++   * @param {{mode?: 'session'|'editor', remember?: boolean, field?: 'anchorSel'|'hideSelectors'|'sendSel'}} [options]
+    *   session — выбор действует до конца сессии (якорь) или запоминается в подключении
+    *   (скрываемые элементы); remember=true ещё и запоминает якорь в подключении.
+    *   editor — результат уходит в state.pickerResult, панель переносит его в черновик
+-   *   редактора; сохранение — кнопкой «Сохранить».
++   *   редактора; сохранение — кнопкой «Сохранить». В редакторе выбираются и скрытия,
++   *   и кнопка отправки (Раунд 54: раньше выбор кнопки отправки ошибочно шёл в якорь).
+    */
+   function pickAnchor(options = {}) {
+     const mode = options.mode === 'editor' ? 'editor' : 'session';
+     const remember = options.remember === true;
+-    const field = options.field === 'hideSelectors' ? 'hideSelectors' : 'anchorSel';
++    const field = options.field === 'hideSelectors' ? 'hideSelectors' : options.field === 'sendSel' ? 'sendSel' : 'anchorSel';
+     if (!state.chat.agent) { notice('warn', 'Сначала откройте страницу чата: выберите подключение или вставьте адрес (кнопка «Адрес»).'); return; }
+     if (state.conversation.active) { notice('warn', 'Остановите диалог перед выбором элемента.'); return; }
+     if (pickerField) { notice('warn', 'Уже идёт выбор. Нажмите Esc — в панели или на странице чата — для отмены.'); return; }
+@@ -1438,7 +1442,9 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
+         if (!sameOrigin && !editingOpenProfile) {
+           notice('warn', field === 'hideSelectors'
+             ? 'Откройте страницу этого подключения во встроенном браузере и выбирайте скрываемый элемент на ней: селектор должен быть со страницы того же сайта.'
+-            : 'Откройте страницу этого подключения во встроенном браузере и выбирайте кнопку-якорь на ней: селектор должен быть со страницы того же сайта.');
++            : field === 'sendSel'
++              ? 'Откройте страницу этого подключения во встроенном браузере и выбирайте кнопку отправки на ней: селектор должен быть со страницы того же сайта.'
++              : 'Откройте страницу этого подключения во встроенном браузере и выбирайте кнопку-якорь на ней: селектор должен быть со страницы того же сайта.');
+           return;
+         }
+       } catch {
+@@ -1459,7 +1465,9 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
+     notice('info', mode === 'editor'
+       ? pickerField === 'hideSelectors'
+         ? 'Кликните элемент, который надо скрыть на странице чата — селектор допишется в поле редактора: динамические части класса отсекаются, остаётся стабильная. Esc — отмена (в панели или на странице).'
+-        : 'Кликните кнопку-якорь на странице чата — селектор попадёт в поле редактора. Якорь — кнопка, видимая при пустом поле, когда модель молчит (обычно голосового набора, иногда отправки). Esc — отмена (в панели или на странице).'
++        : pickerField === 'sendSel'
++          ? 'Кликните кнопку отправки на странице чата — селектор допишется в поле редактора. Она появляется, когда в поле есть текст (на некоторых сайтах похожа на якорь, но сменяет голосовой набор только после ввода). Esc — отмена (в панели или на странице).'
++          : 'Кликните кнопку-якорь на странице чата — селектор попадёт в поле редактора. Якорь — кнопка, видимая при пустом поле, когда модель молчит (обычно голосового набора, иногда отправки). Esc — отмена (в панели или на странице).'
+       : pickerField === 'hideSelectors'
+         ? 'Кликните элемент на странице чата, который надо скрыть, — он запомнится для этого подключения. Якорь тут ни при чём: так убирают баннеры и панели, мешающие работе. Esc — отмена (в панели или на странице).'
+         : remember
+@@ -1481,7 +1489,11 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
+       // В редакторе ничего не сохраняется само: панель положит селектор в черновик,
+       // и он сохранится только по «Сохранить».
+       state.pickerResult = { field, selector, seq: (pickerSeq += 1) };
+-      notice('info', field === 'hideSelectors' ? 'Элемент выбран — проверьте поле в редакторе и нажмите «Сохранить».' : 'Кнопка-якорь выбрана — проверьте поле в редакторе и нажмите «Сохранить».');
++      notice('info', field === 'hideSelectors'
++        ? 'Элемент выбран — проверьте поле в редакторе и нажмите «Сохранить».'
++        : field === 'sendSel'
++          ? 'Кнопка отправки выбрана — проверьте поле в редакторе и нажмите «Сохранить».'
++          : 'Кнопка-якорь выбрана — проверьте поле в редакторе и нажмите «Сохранить».');
+       emit();
+       return;
+     }
+@@ -1611,7 +1623,7 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
+     }
+     notice('info', selector
+       ? `Кнопка-якорь выбрана и запомнена: ${selector}`
+-      : 'Кнопка-якорь убрана: приём ответа идёт по маркеру конца и общим приметам.');
++      : 'Кнопка-якорь убрана: приём ответа остаётся по маркеру конца из инструкции и общим приметам, но главный сигнал — якорь — теперь не задан.');
+     return true;
+   }
+ 
+diff --git a/web/shared/profiles.js b/web/shared/profiles.js
+index 0354ca3..f088ee0 100644
+--- a/web/shared/profiles.js
++++ b/web/shared/profiles.js
+@@ -19,10 +19,10 @@ export const BUILTIN_PROFILES = Object.freeze([
+ ].map(([id, name, url]) => Object.freeze({ id, name, url })));
+ 
+ export const PROFILE_DEFAULTS = Object.freeze({
+-  inputSel: '', // селектор поля ввода; пусто — искать автоматически
++  // inputSel и outputSel убраны (Раунд 54): поле ввода всегда ищется автоматически,
++  // ответы парсятся по видимому тексту — ручные селекторы для этого не нужны.
+   sendSel: '', // селектор кнопки отправки; пусто — искать автоматически
+-  anchorSel: '', // селектор кнопки-якоря (индикатор конца ответа); пусто — следить без якоря
+-  outputSel: '', // селектор сообщения-ответа; пусто — текст ответа не читается
++  anchorSel: '', // селектор кнопки-якоря (главный индикатор конца ответа); пусто — следить без якоря
+   hideSelectors: '', // CSS-селекторы элементов, которые нужно скрывать (через запятую)
+   insert: 'cdp', // cdp — средствами браузера, как набор с клавиатуры; dom — прямой записью в поле
+   send: 'enter', // enter | click | button — кнопка без запасного Enter
+@@ -61,10 +61,8 @@ export function normalizeProfile(raw, index = 0) {
+     // Дата добавления в миллисекундах; 0 — встроенные подключения и записи, созданные раньше,
+     // чем появилось поле: в сортировке по дате они идут первыми, как в исходном порядке списка.
+     added: Number.isFinite(added) && added > 0 ? Math.min(Math.round(added), 8640000000000000) : 0,
+-    inputSel: text(raw.inputSel, 300),
+     sendSel: text(raw.sendSel, 300),
+     anchorSel: text(raw.anchorSel, 300),
+-    outputSel: text(raw.outputSel, 300),
+     hideSelectors: text(raw.hideSelectors, 2000),
+     insert: raw.insert === 'dom' ? 'dom' : 'cdp',
+     send: ['enter', 'click', 'button'].includes(raw.send) ? raw.send : 'enter',

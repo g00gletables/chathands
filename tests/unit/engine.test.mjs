@@ -31,8 +31,8 @@ test('диалог двух моделей требует тему и разны
 test('диалог: Модель 1 начинает, ответы чередуются, тема и история передаются обеим', async () => {
   const t = await createRig();
   try {
-    t.engine.state.profiles.find((item) => item.id === 'chatgpt').outputSel = '.answer';
-    t.engine.state.profiles.find((item) => item.id === 'claude').outputSel = '.answer';
+    t.engine.state.profiles.find((item) => item.id === 'chatgpt').anchorSel = '#voice';
+    t.engine.state.profiles.find((item) => item.id === 'claude').anchorSel = '#voice';
     await t.engine.updateSettings({ experimentalModes: true, interactionMode: 'dialogue', dialoguePauseSeconds: 1 });
     const openedUrls = [];
     let sends = 0;
@@ -74,8 +74,8 @@ test('диалог: Модель 1 начинает, ответы чередую
 test('диалог: после первого обмена отправляется только последняя реплика с подписью автора', async () => {
   const t = await createRig();
   try {
-    t.engine.state.profiles.find((item) => item.id === 'chatgpt').outputSel = '.answer';
-    t.engine.state.profiles.find((item) => item.id === 'claude').outputSel = '.answer';
+    t.engine.state.profiles.find((item) => item.id === 'chatgpt').anchorSel = '#voice';
+    t.engine.state.profiles.find((item) => item.id === 'claude').anchorSel = '#voice';
     await t.engine.updateSettings({ experimentalModes: true, interactionMode: 'dialogue', dialoguePauseSeconds: 1 });
     let sends = 0;
     t.host.state.onChatOpen = (url) => { t.chat.hello(); };
@@ -113,8 +113,8 @@ test('диалог: после первого обмена отправляет�
 test('диалог: при переключении модели ждёт, пока страница не прогрузится до поля ввода', async () => {
   const t = await createRig();
   try {
-    t.engine.state.profiles.find((item) => item.id === 'chatgpt').outputSel = '.answer';
-    t.engine.state.profiles.find((item) => item.id === 'claude').outputSel = '.answer';
+    t.engine.state.profiles.find((item) => item.id === 'chatgpt').anchorSel = '#voice';
+    t.engine.state.profiles.find((item) => item.id === 'claude').anchorSel = '#voice';
     await t.engine.updateSettings({ experimentalModes: true, interactionMode: 'dialogue', dialoguePauseSeconds: 1 });
     // При переключении на вторую модель эмулируем медленную загрузку: первые prepare
     // возвращают found=false (UI чата ещё не отрисован), и только потом found=true.
@@ -161,8 +161,8 @@ test('диалог: при переключении модели ждёт, по�
 test('Совет: учитывает число ответов участников и добавляет итоговую склонность', async () => {
   const t = await createRig();
   try {
-    t.engine.state.profiles.find((item) => item.id === 'chatgpt').outputSel = '.answer';
-    t.engine.state.profiles.find((item) => item.id === 'claude').outputSel = '.answer';
+    t.engine.state.profiles.find((item) => item.id === 'chatgpt').anchorSel = '#voice';
+    t.engine.state.profiles.find((item) => item.id === 'claude').anchorSel = '#voice';
     await t.engine.updateSettings({ experimentalModes: true, interactionMode: 'dialogue', dialogueIsCouncil: true, dialoguePauseSeconds: 1, councilReplies: 2 });
     const openedUrls = [];
     let sends = 0;
@@ -207,8 +207,8 @@ test('Совет: учитывает число ответов участник�
 test('Совет: смена ролей — поровну защиты и оппозиции, итог председателя последним', async () => {
   const t = await createRig();
   try {
-    t.engine.state.profiles.find((item) => item.id === 'chatgpt').outputSel = '.answer';
-    t.engine.state.profiles.find((item) => item.id === 'claude').outputSel = '.answer';
+    t.engine.state.profiles.find((item) => item.id === 'chatgpt').anchorSel = '#voice';
+    t.engine.state.profiles.find((item) => item.id === 'claude').anchorSel = '#voice';
     await t.engine.updateSettings({ experimentalModes: true, interactionMode: 'dialogue', dialogueIsCouncil: true, councilRoles: true, dialoguePauseSeconds: 1, councilReplies: 2 });
     let sends = 0;
     t.host.state.onChatOpen = (url) => { t.chat.hello(); };
@@ -241,8 +241,8 @@ test('Совет: смена ролей — поровну защиты и оп�
 test('Совет: сброс забывает вкладки бесед, чистит историю и открывает начальные страницы', async () => {
   const t = await createRig();
   try {
-    t.engine.state.profiles.find((item) => item.id === 'chatgpt').outputSel = '.answer';
-    t.engine.state.profiles.find((item) => item.id === 'claude').outputSel = '.answer';
+    t.engine.state.profiles.find((item) => item.id === 'chatgpt').anchorSel = '#voice';
+    t.engine.state.profiles.find((item) => item.id === 'claude').anchorSel = '#voice';
     await t.engine.updateSettings({ experimentalModes: true, interactionMode: 'dialogue', dialogueIsCouncil: true, dialoguePauseSeconds: 1 });
     const openedUrls = [];
     let sends = 0;
@@ -889,8 +889,8 @@ test('полное доверие: включение требует подтв�
 test('просмотр: openView открывает окно или fallback на app.view', async () => {
   const t = await createRig();
   try {
-    t.engine.state.profiles.find((item) => item.id === 'chatgpt').outputSel = '.answer';
-    t.engine.state.profiles.find((item) => item.id === 'claude').outputSel = '.answer';
+    t.engine.state.profiles.find((item) => item.id === 'chatgpt').anchorSel = '#voice';
+    t.engine.state.profiles.find((item) => item.id === 'claude').anchorSel = '#voice';
     await t.engine.updateSettings({ experimentalModes: true, interactionMode: 'dialogue', dialoguePauseSeconds: 1 });
     let sends = 0;
     t.host.state.onChatOpen = (url) => { t.chat.hello(); };

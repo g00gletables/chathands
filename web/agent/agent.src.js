@@ -22,7 +22,10 @@ const post = (() => {
   };
 })();
 
-const cfg = { quietMs: 1500, inputSel: '', sendSel: '', anchorSel: '', outputSel: '', hideSelectors: '', endMark: '' };
+// Поля ввода и ответов селекторов больше нет (Раунд 54): поле всегда находится
+// автопоиском, ответы парсятся по видимому тексту. Приём ответа — по кнопке-якорю
+// (главный сигнал), маркеру конца из инструкции и спасению на застое.
+const cfg = { quietMs: 1500, sendSel: '', anchorSel: '', hideSelectors: '', endMark: '' };
 let hideSelectorList = [];
 const hiddenElements = new Map();
 
@@ -193,11 +196,8 @@ function queryAll(selector, root, out) {
 }
 
 function findComposer() {
-  if (cfg.inputSel) {
-    const picked = queryAll(cfg.inputSel, document, [])[0];
-    composer = picked && isVisible(picked) ? picked : null;
-    return composer;
-  }
+  // Селектора поля ввода больше нет (Раунд 54): поле всегда находится автопоиском —
+  // он на всех сайтах справляется, а ручной селектор только ломался.
   if (composer && isVisible(composer) && isEditable(composer)) return composer;
   if (lastFocused && isVisible(lastFocused) && isEditable(lastFocused)) {
     composer = lastFocused;
@@ -381,7 +381,6 @@ let scanTimer = 0;
 let heartbeatTimer = 0;
 let lastHeartbeatText = '';
 let lastPartial = '';
-let outputBefore = '';
 let responseSent = false;
 const postedReplies = []; // хеши ответов, уже отправленных панели: один ответ не отдаётся дважды
 let movedPosted = false; // событие «тихий переезд» для этого ожидания уже отправлено
@@ -411,19 +410,6 @@ function makeAnchor(stripped) {
   return head.slice(0, 40);
 }
 
-function selectedOutput() {
-  // Текст последнего узла точного селектора ответа. Используется, только когда
-  // cfg.outputSel задан в профиле.
-  if (!cfg.outputSel) return '';
-  try {
-    const nodes = document.querySelectorAll(cfg.outputSel);
-    const node = nodes[nodes.length - 1];
-    return node ? String(node.innerText || node.textContent || '').trim().slice(0, 100000) : '';
-  } catch {
-    return '';
-  }
-}
-
 function noteComposer() {
   const el = findComposer();
   const text = composerText(el);
@@ -444,7 +430,6 @@ function noteComposer() {
       anchor = makeAnchor(previousComposer);
       beforeSend = pendingBefore || new WeakSet(collectText().nodes);
       beforeSendKeys = pendingKeys || collectBlockKeys();
-      outputBefore = cfg.outputSel ? selectedOutput() : '';
       responseSent = false;
       movedPosted = false;
       anchorLostAt = 0;
@@ -805,17 +790,6 @@ function onQuiet() {
       if (postedReplies.length > 40) postedReplies.shift();
       responseSent = true;
       post({ t: 'response', text: reply });
-      return;
-    }
-    // Точный селектор ответа из профиля — если задан и текст узла изменился с момента
-    // отправки. Начатый (незакрытый) '@@REPLY' значит, что узел ещё содержит
-    // недописанный ответ, — ждём.
-    if (cfg.outputSel && !hasOpenReply(pageText)) {
-      const output = selectedOutput();
-      if (output && output !== outputBefore) {
-        responseSent = true;
-        post({ t: 'response', text: output });
-      }
     }
   }
 }
@@ -868,36 +842,6 @@ function scanReply(text) {
     const endLineStart = text.lastIndexOf('\n', endAt) + 1;
     const body = (head ? `${head}\n` : '') + text.slice(lineEndAt < 0 ? text.length : lineEndAt + 1, endLineStart);
     return body.trim().slice(0, 100000);
-  }
-}
-
-// Есть ли начатый, но не закрытый ответ: последняя строка-начало '@@REPLY', после
-// которой нет '@@END' на отдельной строке. Модель ещё печатает — тишина не готовый
-// ответ, и текст селектора ответов отправлять нельзя (узел содержит недописанное).
-function hasOpenReply(text) {
-  let probe = text.length;
-  for (;;) {
-    const at = text.lastIndexOf('@@REPLY', probe - 1);
-    if (at < 0) return false;
-    probe = at;
-    const lineStart = text.lastIndexOf('\n', at) + 1;
-    const lineEndAt = text.indexOf('\n', at);
-    const line = text.slice(lineStart, lineEndAt < 0 ? text.length : lineEndAt);
-    if (line.includes('@@END')) {
-      if (!at) return false; // оба маркера в самой первой строке: раньше годной пары нет, поиск дальше стоит на нуле
-      continue; // строка-инструкция, не начало реплики
-    }
-    if (!/^[\s>*_`~#-]*$/.test(line.slice(0, at - lineStart))) continue; // не в начале строки
-    let p2 = lineEndAt < 0 ? text.length : lineEndAt + 1;
-    for (;;) {
-      const found = text.indexOf('@@END', p2);
-      if (found < 0) return true; // закрытия нет — реплика ещё печатается
-      const ls = text.lastIndexOf('\n', found) + 1;
-      const le = text.indexOf('\n', found);
-      const endLine = text.slice(ls, le < 0 ? text.length : le);
-      if (/^[\s>*_`~#-]*@@END[\s>*_`~#-]*$/.test(endLine)) return false; // пара закрыта
-      p2 = found + 5;
-    }
   }
 }
 
@@ -1192,15 +1136,6 @@ function pinBottom(tail) {
 // ───────────── поручения панели ─────────────
 
 const OPS = {
-  checkOutput() {
-    if (!cfg.outputSel) return { ok: true }; // без селектора — режим разницы текста, тоже работает
-    try {
-      document.querySelector(cfg.outputSel);
-      return { ok: true };
-    } catch {
-      return { ok: false, error: 'invalid output selector' };
-    }
-  },
   isGenerating() {
     const roots = [document.body, ...Array.from(document.querySelectorAll('[aria-busy="true"], [data-testid*="stop" i], button[aria-label], button[title]'))];
     for (const root of roots) {
@@ -1322,7 +1257,6 @@ const OPS = {
     anchor = makeAnchor(stripped);
     beforeSend = pendingBefore || new WeakSet(collectText().nodes);
     beforeSendKeys = pendingKeys || collectBlockKeys();
-    outputBefore = cfg.outputSel ? selectedOutput() : '';
     responseSent = false;
     movedPosted = false;
     anchorLostAt = 0;
@@ -1406,7 +1340,9 @@ function onPickerClick(e) {
   e.stopImmediatePropagation();
   const el = e.target;
   if (!el || el === pickerOverlay || el === pickerTip || el === pickerBanner) return;
-  const selector = generateSelector(el);
+  // Для якоря клик поднимается к самой кнопке: иконочные кнопки отдают клики
+  // внутреннему svg/path, а судить о состоянии должен селектор самой кнопки.
+  const selector = generateSelector(el, pickerField === 'anchorSel');
   const field = pickerField;
   pickStop();
   post({ t: 'picker-result', field, selector });
@@ -1435,40 +1371,77 @@ function describeElement(el) {
   return s.slice(0, 200);
 }
 
-function generateSelector(el) {
-  // 1. ID — в [id="..."]
-  if (el.id && /^[a-zA-Z][\w-]*$/.test(el.id)) {
-    try { if (document.querySelectorAll(`[id="${CSS.escape(el.id)}"]`).length === 1) return `[id="${CSS.escape(el.id)}"]`; } catch {}
+/** Кликабельный предок точки клика. Иконочные кнопки (отправка, микрофон) отдают
+ * клики внутреннему svg или path, а судья состояния и селектор нужны самой кнопке:
+ * у неё aria-label и title, по ним пикер и строит селектор. */
+function clickableAncestor(el) {
+  return el.closest('button, [role="button"], input[type="submit"], input[type="button"]') || el;
+}
+
+function generateSelector(el, wantClickable = false) {
+  const target = wantClickable ? clickableAncestor(el) : el;
+  const tag = target.tagName.toLowerCase();
+  // Кандидаты в порядке убывания доверия: осмысленные атрибуты с человеческим текстом
+  // (aria-label, title, data-testid) надёжнее классов, которые сайты генерируют хешами
+  // и пересобирают при каждом обновлении. Каждый кандидат проверяется документом:
+  // он должен указывать именно на выбранный элемент; дубликаты («Отправить» стоит
+  // не в одном месте разметки) уточняются тегом и стабильным предком.
+  const candidates = [];
+  const add = (sel) => {
+    if (typeof sel === 'string' && sel.length > 0 && sel.length <= 300 && !candidates.includes(sel)) candidates.push(sel);
+  };
+  const attrSel = (name) => {
+    const value = target.getAttribute(name);
+    if (!value) return '';
+    return `[${name}="${CSS.escape(value)}"]`;
+  };
+  // Стабильный предок: id или data-testid сами уникальны на странице, поэтому
+  // «предок + признак» почти всегда однозначен.
+  let scope = '';
+  for (let node = target.parentElement; node && node !== document.documentElement; node = node.parentElement) {
+    if (node.id) { scope = `[id="${CSS.escape(node.id)}"]`; break; }
+    const testid = node.getAttribute('data-testid');
+    if (testid) { scope = `[data-testid="${CSS.escape(testid)}"]`; break; }
   }
-  // 2. data-testid
-  const testid = el.getAttribute('data-testid');
-  if (testid) {
-    const sel = `[data-testid="${CSS.escape(testid)}"]`;
-    try { if (document.querySelectorAll(sel).length === 1) return sel; } catch {}
+  for (const name of ['data-testid', 'aria-label', 'title']) {
+    const sel = attrSel(name);
+    if (!sel) continue;
+    add(sel); // [aria-label="Отправить"]
+    add(tag + sel); // button[aria-label="Отправить"] — уточнение при дубликатах
+    if (scope) add(`${scope} ${tag}${sel}`);
   }
-  // 3. aria-label
-  const ariaLabel = el.getAttribute('aria-label');
-  if (ariaLabel) {
-    const sel = `[aria-label="${CSS.escape(ariaLabel)}"]`;
-    try { if (document.querySelectorAll(sel).length === 1) return sel; } catch {}
-  }
-  // 4. Класс — в [class*="..."], стабильная часть без динамического хеша.
-  //    styled-components: Name__Sub-sc-hash-N → берём Name__Sub
-  //    CSS modules: name__hash → берём name
-  if (el.className && typeof el.className === 'string') {
-    const classes = el.className.trim().split(/\s+/).filter(c => c && /^[a-zA-Z_-]/.test(c));
+  if (target.id && /^[a-zA-Z][\w-]*$/.test(target.id)) add(`[id="${CSS.escape(target.id)}"]`);
+  // Класс — стабильная часть без динамического хеша:
+  // styled-components: Name__Sub-sc-hash-N → Name__Sub; CSS modules: name__hash → name.
+  if (target.className && typeof target.className === 'string') {
+    const classes = target.className.trim().split(/\s+/).filter((cls) => cls && /^[a-zA-Z_-]/.test(cls));
     for (const cls of classes) {
       const stable = stableClassPart(cls);
       if (!stable) continue;
       const sel = `[class*="${CSS.escape(stable)}"]`;
-      try { if (document.querySelectorAll(sel).length === 1) return sel; } catch {}
+      add(sel);
+      add(tag + sel);
+      if (scope) add(`${scope} ${tag}${sel}`);
     }
   }
-  // 5. Путь от ближайшего элемента с ID/testid/class
+  // Первый проход: уникальный и точно указывающий на выбранный элемент — сразу его.
+  // Второй: неуникальный годен, только если выбранный элемент — первый матч
+  // (по нему судят queryAll(...)[0]: первым стоит видимый, а не скрытый дубликат).
+  let firstMatch = '';
+  for (const sel of candidates) {
+    let found;
+    try { found = Array.from(document.querySelectorAll(sel)); } catch { continue; }
+    if (!found.includes(target)) continue;
+    if (found.length === 1) return sel;
+    if (!firstMatch && found[0] === target) firstMatch = sel;
+  }
+  if (firstMatch) return firstMatch;
+  // Структурный путь — последний ресурс: от ближайшего «опознаваемого» предка
+  // (id, testid, стабильный класс) вниз по nth-child.
   const parts = [];
-  let current = el;
+  let current = target;
   while (current && current !== document.documentElement) {
-    let sel = current.tagName.toLowerCase();
+    let part = current.tagName.toLowerCase();
     if (current.id && /^[a-zA-Z][\w-]*$/.test(current.id)) {
       parts.unshift(`[id="${CSS.escape(current.id)}"]`);
       break;
@@ -1478,22 +1451,20 @@ function generateSelector(el) {
       parts.unshift(`[data-testid="${CSS.escape(testid2)}"]`);
       break;
     }
-    // Пытаемся использовать стабильный класс
     if (current.className && typeof current.className === 'string') {
-      const classes = current.className.trim().split(/\s+/).filter(c => c && /^[a-zA-Z_-]/.test(c));
-      const stable = classes.map(stableClassPart).find(s => s);
+      const classes = current.className.trim().split(/\s+/).filter((cls) => cls && /^[a-zA-Z_-]/.test(cls));
+      const stable = classes.map(stableClassPart).find(Boolean);
       if (stable) {
         parts.unshift(`[class*="${CSS.escape(stable)}"]`);
         break;
       }
     }
-    // nth-child как последний ресурс
     const parent = current.parentElement;
     if (parent && parent.children.length > 1) {
       const index = Array.from(parent.children).indexOf(current) + 1;
-      sel += `:nth-child(${index})`;
+      part += `:nth-child(${index})`;
     }
-    parts.unshift(sel);
+    parts.unshift(part);
     current = parent;
   }
   return parts.join(' > ');
@@ -1523,11 +1494,9 @@ function onHostMessage(event) {
   if (!message || typeof message !== 'object') return;
   if (message.t === 'cfg') {
     if (Number.isFinite(message.quietMs)) cfg.quietMs = Math.min(20000, Math.max(300, message.quietMs));
-    cfg.inputSel = typeof message.inputSel === 'string' ? message.inputSel.slice(0, 300) : '';
     cfg.sendSel = typeof message.sendSel === 'string' ? message.sendSel.slice(0, 300) : '';
     cfg.anchorSel = typeof message.anchorSel === 'string' ? message.anchorSel.slice(0, 300) : '';
     if (Number.isFinite(message.startId)) sessionFloor = Math.max(0, Math.round(message.startId)); // пол нумерации для якорного приёма
-    cfg.outputSel = typeof message.outputSel === 'string' ? message.outputSel.slice(0, 300) : '';
     cfg.hideSelectors = typeof message.hideSelectors === 'string' ? message.hideSelectors.slice(0, 2000) : '';
     cfg.endMark = typeof message.endMark === 'string' ? message.endMark.slice(0, 80) : '';
     cfg.endMarkRequired = message.endMarkRequired === true;

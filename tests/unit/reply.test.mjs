@@ -34,11 +34,11 @@ function extractFn(name) {
   return source;
 }
 
-const names = ['hashText', 'blockKey', 'lastMarkerLine', 'scanReply', 'hasOpenReply', 'markerGate', 'noBlockDue', 'truncationDue', 'commandIdOf', 'anchorIdOk', 'anchorAcceptDue'];
+const names = ['hashText', 'blockKey', 'lastMarkerLine', 'scanReply', 'markerGate', 'noBlockDue', 'truncationDue', 'commandIdOf', 'anchorIdOk', 'anchorAcceptDue'];
 const fn = new Function(
   `${names.map(extractFn).join('\n')}; return { ${names.join(', ')} };`,
 )();
-const { lastMarkerLine, scanReply, blockKey, hasOpenReply, markerGate, noBlockDue, truncationDue, commandIdOf, anchorIdOk, anchorAcceptDue } = fn;
+const { lastMarkerLine, scanReply, blockKey, markerGate, noBlockDue, truncationDue, commandIdOf, anchorIdOk, anchorAcceptDue } = fn;
 
 const promptFull = [
   'ChatHands ведёт между тобой и второй моделью последовательный диалог. Это обычное сообщение, не команда для компьютера.',
@@ -61,7 +61,6 @@ test('маркеры ищутся снизу: последняя пара на �
 
 test('текст в одной строке с маркером — начало реплики', () => {
   assert.equal(scanReply('Текст\n@@REPLY Привет, это ответ.\n@@END'), 'Привет, это ответ.');
-  assert.equal(hasOpenReply('Текст\n@@REPLY Привет, это ответ.'), true, 'без @@END пара открыта');
 });
 
 test('оформленные маркеры (** @@REPLY **, > @@REPLY) тоже признаются', () => {
@@ -75,7 +74,6 @@ test('неразрывный пробел после маркера не пря�
   // перезагрузки вкладки. \s пропускает все пустые знаки.
   const page = `${promptFull}\n\n@@REPLY\nРеплика с NBSP.\n@@END\u00a0`;
   assert.equal(scanReply(page), 'Реплика с NBSP.', 'реплика найдена');
-  assert.equal(hasOpenReply(page), false, 'пара считается закрытой');
 });
 
 test('персональный маркер с кодом узнаётся с неразрывным пробелом после него', () => {
@@ -89,19 +87,16 @@ test('персональный маркер с кодом узнаётся с н
   assert.ok(lastMarkerLine(nbspTail, '@@END(0f3737)', nbspTail.length, false) >= 0, 'NBSP после маркера маркеру не мешает');
 });
 
-test('без завершённой пары ответа нет, но пара считается открытой', () => {
+test('без завершённой пары ответа нет', () => {
   const text = `${promptFull}\n\n@@REPLY\nпечатается…`;
   assert.equal(scanReply(text), '');
-  assert.equal(hasOpenReply(text), true);
-  assert.equal(hasOpenReply(`${text}\n@@END`), false);
-  assert.equal(hasOpenReply('обычный текст без маркеров'), false);
+  assert.equal(scanReply(`${text}\n@@END`) !== '', true);
   assert.equal(scanReply('обычный текст без маркеров'), '');
 });
 
 test('пока модель думает, снизу видна прошлая (уже отправленная) пара', () => {
   const page = `${promptFull}\n\n${marker(reply1)}\n\nПродолжай диалог. ВАЖНО: первая строка ответа — @@REPLY, последняя — @@END.`;
   assert.equal(scanReply(page), reply1, 'снизу — прошлая пара; повтор отсекает postedReplies в onQuiet');
-  assert.equal(hasOpenReply(page), false);
 });
 
 test('упомянутый @@END посреди тела ответа не обрывает реплику', () => {

@@ -12,8 +12,10 @@ test('подключения: встроенный список и привед�
   assert.equal(builtin.length, BUILTIN_PROFILES.length);
   assert.ok(builtin.every((p) => isChatUrl(p.url) && p.insert === 'cdp' && p.send === 'enter' && p.quietMs === 1500));
   assert.equal(new Set(builtin.map((p) => p.id)).size, builtin.length);
-  const custom = normalizeProfile({ name: '  Мой чат ', url: 'https://chat.example.org/x', insert: 'dom', send: 'click', quietMs: 5, maxChars: 9e9, inputSel: ' #prompt ', hideSelectors: ' #banner, .cookie ', userAgent: 'UA\n1' });
-  assert.deepEqual([custom.name, custom.insert, custom.send, custom.quietMs, custom.inputSel, custom.outputSel, custom.hideSelectors], ['Мой чат', 'dom', 'click', 300, '#prompt', '', '#banner, .cookie']);
+  const custom = normalizeProfile({ name: '  Мой чат ', url: 'https://chat.example.org/x', insert: 'dom', send: 'click', quietMs: 5, maxChars: 9e9, inputSel: ' #prompt ', outputSel: ' .ai ', hideSelectors: ' #banner, .cookie ', userAgent: 'UA\n1' });
+  assert.deepEqual([custom.name, custom.insert, custom.send, custom.quietMs, custom.hideSelectors], ['Мой чат', 'dom', 'click', 300, '#banner, .cookie']);
+  assert.equal(custom.inputSel, undefined, 'селектор поля ввода убран (Раунд 54): поле ищется всегда автоматически');
+  assert.equal(custom.outputSel, undefined, 'селектор ответов убран (Раунд 54): ответы парсятся по видимому тексту');
   assert.equal(custom.maxChars, undefined, 'предел длины результата больше не настройка подключения');
   assert.equal(custom.userAgent, undefined, 'строка User-Agent больше не настройка подключения');
   assert.match(custom.id, /^site-1-chat-example-org$/);

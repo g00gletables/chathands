@@ -186,15 +186,15 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     const anchorSel = effectiveAnchor(state.settings.profileId);
     if (!current) {
       // Быстрая проверка: страница открыта вставкой адреса, подключение не выбрано.
-      // Пустые селекторы = встроенное поведение сценария страницы (автопоиск поля,
-      // кнопки и ответов), но сессионные скрытия и якорь доезжают до страницы.
-      host.call('chat.post', JSON.stringify({ t: 'cfg', quietMs: PROFILE_DEFAULTS.quietMs, inputSel: '', sendSel: '', anchorSel, outputSel: '', hideSelectors, startId: sessionStartId, endMark: replyToken ? `@@END(${replyToken})` : '', endMarkRequired: Boolean(replyToken) })).catch(() => {});
+      // Пустые селекторы = встроенное поведение сценария страницы (автопоиск поля
+      // и кнопки), но сессионные скрытия и якорь доезжают до страницы.
+      host.call('chat.post', JSON.stringify({ t: 'cfg', quietMs: PROFILE_DEFAULTS.quietMs, sendSel: '', anchorSel, hideSelectors, startId: sessionStartId, endMark: replyToken ? `@@END(${replyToken})` : '', endMarkRequired: Boolean(replyToken) })).catch(() => {});
       return;
     }
     // Маркер конца ответа один для всех режимов: с инструкцией — персональный с кодом
     // (тогда без него ответ не считается готовым), без неё — общий @@END (только
     // ускоритель: модель, которой его не заказывали, вправе его не писать).
-    host.call('chat.post', JSON.stringify({ t: 'cfg', quietMs: current.quietMs, inputSel: current.inputSel, sendSel: current.sendSel, anchorSel, outputSel: current.outputSel, hideSelectors, startId: sessionStartId, endMark: replyToken ? `@@END(${replyToken})` : '@@END', endMarkRequired: Boolean(replyToken) })).catch(() => {});
+    host.call('chat.post', JSON.stringify({ t: 'cfg', quietMs: current.quietMs, sendSel: current.sendSel, anchorSel, hideSelectors, startId: sessionStartId, endMark: replyToken ? `@@END(${replyToken})` : '@@END', endMarkRequired: Boolean(replyToken) })).catch(() => {});
   }
 
   /** Полный список скрываемых элементов для страницы: сессионный (быстрая проверка) плюс
@@ -955,13 +955,11 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     // это гарантирует, что поле ввода на странице появилось, до того как звать sendText.
     // Сайты часто делают редирект при загрузке (example.com/ → example.com/chat): каждый
     // редирект вызывает новый hello, который отклоняет ожидающие запросы к агенту. Если
-    // checkOutput или prepare упали с no_agent — это редирект, а не ошибка: продолжаем ждать.
+    // prepare упал с no_agent — это редирект, а не ошибка: продолжаем ждать.
     for (let elapsed = 0; elapsed < 120000; elapsed += 250) {
       if (run !== dialogueRun || !state.conversation.active) throw new HandsError('stopped', 'диалог остановлен');
       if (state.chat.agent) {
         try {
-          const checked = await agent('checkOutput');
-          if (!checked.ok) throw new HandsError('bad_output_selector', `неверный CSS-селектор ответов в профиле «${target.name}»`);
           const ready = await agent('prepare');
           if (ready.found) return target;
         } catch (err) {
@@ -988,14 +986,14 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
         responseQuietResolve = null;
         callback(value);
       };
-      const timeout = setTimeout(() => finish(reject, new HandsError('response_timeout', 'ответ не найден за 15 минут: проверьте CSS-селектор ответов в настройках подключения — возможно, сайт изменился')), 15 * 60 * 1000);
+      const timeout = setTimeout(() => finish(reject, new HandsError('response_timeout', 'ответ не найден за 15 минут: проверьте якорь модели в главном меню (подменю «Якорь») и обновите вкладку чата — возможно, сайт изменился')), 15 * 60 * 1000);
       responseResolve = (text) => finish(resolve, text);
       responseReject = (error) => finish(reject, error);
       // Тихий таймаут: страница затихла, но ответ не найден — предупреждаем пользователя.
       responseQuietResolve = () => {
         if (settled) return;
         quietTimer = setTimeout(() => {
-          if (!settled) notice('warn', 'Страница затихла, но ответ не обнаружен. Проверьте CSS-селектор ответов в настройках подключения — возможно, он не находит элемент.');
+          if (!settled) notice('warn', 'Страница затихла, но ответ не обнаружен. Проверьте якорь модели в главном меню (подменю «Якорь») — возможно, он больше не находит кнопку.');
         }, 15000);
       };
       if (run !== dialogueRun || !state.conversation.active) {
@@ -1098,8 +1096,13 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
       notice('warn', 'Выберите два разных подключения для моделей.');
       return false;
     }
-    if (!first.outputSel || !second.outputSel) {
-      notice('info', 'Селектор ответов не задан — будет использован режим маркеров @@REPLY. Модели получат инструкцию оборачивать ответ в маркеры.');
+    // Якорь для диалога обязателен (Раунд 54): приём реплик опирается на готовность
+    // страницы — кнопка состояния покоя вернулась при пустом поле. Без якоря реплика
+    // искалась бы только по маркерам и таймингам, и диалог на свежих сайтах молча висел.
+    const missing = [first, second].filter((item) => !effectiveAnchor(item.id));
+    if (missing.length) {
+      notice('warn', `Якорь обязателен: для ${missing.map((item) => `«${item.name}»`).join(' и ')} он не задан. Выберите модель в списке сверху, раскройте подменю «Якорь» и нажмите «выбрать» — кликните кнопку на странице чата, которая видна и активна при пустом поле (голосового набора или отправки).`);
+      return false;
     }
     const run = ++dialogueRun;
     const councilReplies = isCouncil ? state.settings.councilReplies : 1;
@@ -1412,16 +1415,17 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
   let pickerSeq = 0;
   /**
    * Выбор кнопки-якоря или скрываемого элемента кликом на странице чата.
-   * @param {{mode?: 'session'|'editor', remember?: boolean, field?: 'anchorSel'|'hideSelectors'}} [options]
+   * @param {{mode?: 'session'|'editor', remember?: boolean, field?: 'anchorSel'|'hideSelectors'|'sendSel'}} [options]
    *   session — выбор действует до конца сессии (якорь) или запоминается в подключении
    *   (скрываемые элементы); remember=true ещё и запоминает якорь в подключении.
    *   editor — результат уходит в state.pickerResult, панель переносит его в черновик
-   *   редактора; сохранение — кнопкой «Сохранить».
+   *   редактора; сохранение — кнопкой «Сохранить». В редакторе выбираются и скрытия,
+   *   и кнопка отправки (Раунд 54: раньше выбор кнопки отправки ошибочно шёл в якорь).
    */
   function pickAnchor(options = {}) {
     const mode = options.mode === 'editor' ? 'editor' : 'session';
     const remember = options.remember === true;
-    const field = options.field === 'hideSelectors' ? 'hideSelectors' : 'anchorSel';
+    const field = options.field === 'hideSelectors' ? 'hideSelectors' : options.field === 'sendSel' ? 'sendSel' : 'anchorSel';
     if (!state.chat.agent) { notice('warn', 'Сначала откройте страницу чата: выберите подключение или вставьте адрес (кнопка «Адрес»).'); return; }
     if (state.conversation.active) { notice('warn', 'Остановите диалог перед выбором элемента.'); return; }
     if (pickerField) { notice('warn', 'Уже идёт выбор. Нажмите Esc — в панели или на странице чата — для отмены.'); return; }
@@ -1438,7 +1442,9 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
         if (!sameOrigin && !editingOpenProfile) {
           notice('warn', field === 'hideSelectors'
             ? 'Откройте страницу этого подключения во встроенном браузере и выбирайте скрываемый элемент на ней: селектор должен быть со страницы того же сайта.'
-            : 'Откройте страницу этого подключения во встроенном браузере и выбирайте кнопку-якорь на ней: селектор должен быть со страницы того же сайта.');
+            : field === 'sendSel'
+              ? 'Откройте страницу этого подключения во встроенном браузере и выбирайте кнопку отправки на ней: селектор должен быть со страницы того же сайта.'
+              : 'Откройте страницу этого подключения во встроенном браузере и выбирайте кнопку-якорь на ней: селектор должен быть со страницы того же сайта.');
           return;
         }
       } catch {
@@ -1459,7 +1465,9 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     notice('info', mode === 'editor'
       ? pickerField === 'hideSelectors'
         ? 'Кликните элемент, который надо скрыть на странице чата — селектор допишется в поле редактора: динамические части класса отсекаются, остаётся стабильная. Esc — отмена (в панели или на странице).'
-        : 'Кликните кнопку-якорь на странице чата — селектор попадёт в поле редактора. Якорь — кнопка, видимая при пустом поле, когда модель молчит (обычно голосового набора, иногда отправки). Esc — отмена (в панели или на странице).'
+        : pickerField === 'sendSel'
+          ? 'Кликните кнопку отправки на странице чата — селектор допишется в поле редактора. Она появляется, когда в поле есть текст (на некоторых сайтах похожа на якорь, но сменяет голосовой набор только после ввода). Esc — отмена (в панели или на странице).'
+          : 'Кликните кнопку-якорь на странице чата — селектор попадёт в поле редактора. Якорь — кнопка, видимая при пустом поле, когда модель молчит (обычно голосового набора, иногда отправки). Esc — отмена (в панели или на странице).'
       : pickerField === 'hideSelectors'
         ? 'Кликните элемент на странице чата, который надо скрыть, — он запомнится для этого подключения. Якорь тут ни при чём: так убирают баннеры и панели, мешающие работе. Esc — отмена (в панели или на странице).'
         : remember
@@ -1481,7 +1489,11 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
       // В редакторе ничего не сохраняется само: панель положит селектор в черновик,
       // и он сохранится только по «Сохранить».
       state.pickerResult = { field, selector, seq: (pickerSeq += 1) };
-      notice('info', field === 'hideSelectors' ? 'Элемент выбран — проверьте поле в редакторе и нажмите «Сохранить».' : 'Кнопка-якорь выбрана — проверьте поле в редакторе и нажмите «Сохранить».');
+      notice('info', field === 'hideSelectors'
+        ? 'Элемент выбран — проверьте поле в редакторе и нажмите «Сохранить».'
+        : field === 'sendSel'
+          ? 'Кнопка отправки выбрана — проверьте поле в редакторе и нажмите «Сохранить».'
+          : 'Кнопка-якорь выбрана — проверьте поле в редакторе и нажмите «Сохранить».');
       emit();
       return;
     }
@@ -1611,7 +1623,7 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
     }
     notice('info', selector
       ? `Кнопка-якорь выбрана и запомнена: ${selector}`
-      : 'Кнопка-якорь убрана: приём ответа идёт по маркеру конца и общим приметам.');
+      : 'Кнопка-якорь убрана: приём ответа остаётся по маркеру конца из инструкции и общим приметам, но главный сигнал — якорь — теперь не задан.');
     return true;
   }
 

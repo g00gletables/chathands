@@ -346,8 +346,10 @@ scenario('смена подключения и настройки', { seed: fals
   const scrollBeforeEdit = await app.panel.evaluate('document.scrollingElement.scrollTop');
   await app.click('profile-edit');
   await waitFor(() => app.has('.editor'), { label: 'форма редактирования профиля' });
-  // Полная форма правки: все поля видны сразу, включая селектор текста ответа.
-  assert.equal(await app.has('.editor input[name="outputSel"]'), true, 'в полной форме есть селектор текста ответа');
+  // Полная форма правки: все поля видны сразу; усилители (селекторы поля ввода и
+  // ответов) убраны (Раунд 54) — остаются скрытие, вставка, отправка и пауза тишины.
+  assert.equal(await app.has('.editor input[name="outputSel"]'), false, 'селектора ответов в форме больше нет');
+  assert.equal(await app.has('.editor input[name="inputSel"]'), false, 'селектора поля ввода в форме больше нет');
   const scrollAfterEdit = await app.panel.evaluate('document.scrollingElement.scrollTop');
   assert.ok(scrollBeforeEdit > 0, 'страница настроек прокручена до проверки');
   assert.ok(scrollAfterEdit >= scrollBeforeEdit - 2, 'редактирование не сбрасывает прокрутку вверх');
@@ -396,11 +398,11 @@ scenario('смена подключения и настройки', { seed: fals
   assert.equal(JSON.parse((await app.call('store.get', 'profiles'))[0]).length, 14);
 });
 
-scenario('общение: две модели чередуются, ответы извлекаются CSS-селектором', {
+scenario('общение: две модели чередуются, ответы извлекаются по маркерам и якорю', {
   chatQuery: '?autoresponse=1&threaded=dialogue',
   profiles: [
-    { id: 'model-a', name: 'Модель 1', url: CHAT_URL, outputSel: '.ai', quietMs: 300 },
-    { id: 'model-b', name: 'Модель 2', url: `${CHAT_URL}second`, outputSel: '.ai', quietMs: 300 },
+    { id: 'model-a', name: 'Модель 1', url: CHAT_URL, anchorSel: '#send', quietMs: 300 },
+    { id: 'model-b', name: 'Модель 2', url: `${CHAT_URL}second`, anchorSel: '#send', quietMs: 300 },
   ],
   settings: { experimentalModes: true, interactionMode: 'dialogue', dialogueProfileA: 'model-a', dialogueProfileB: 'model-b', profileId: 'model-a', dialoguePauseSeconds: 1 },
 }, async (app) => {
@@ -418,8 +420,8 @@ scenario('общение: две модели чередуются, ответы
 scenario('Совет: по теме выполняет ограниченный запрос и показывает итоговую склонность', {
   chatQuery: '?autoresponse=1',
   profiles: [
-    { id: 'council-a', name: 'Участник 1', url: CHAT_URL, outputSel: '.ai', quietMs: 300 },
-    { id: 'council-b', name: 'Участник 2', url: `${CHAT_URL}second`, outputSel: '.ai', quietMs: 300 },
+    { id: 'council-a', name: 'Участник 1', url: CHAT_URL, anchorSel: '#send', quietMs: 300 },
+    { id: 'council-b', name: 'Участник 2', url: `${CHAT_URL}second`, anchorSel: '#send', quietMs: 300 },
   ],
   settings: { experimentalModes: true, interactionMode: 'dialogue', dialogueIsCouncil: true, dialogueProfileA: 'council-a', dialogueProfileB: 'council-b', profileId: 'council-a', dialoguePauseSeconds: 1 },
 }, async (app) => {

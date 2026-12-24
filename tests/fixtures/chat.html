@@ -116,7 +116,7 @@ function submit() {
   }
   const next = window.aiScript.shift();
   if (next !== undefined) setTimeout(() => window.aiSay(typeof next === 'function' ? next(text) : next), 30);
-  else if (params.has('autoresponse')) setTimeout(() => window.aiSay(`Автоответ: ${text.slice(0, 120)}`), 30);
+  else if (params.has('autoresponse')) setTimeout(() => window.aiSay(`@@REPLY\nАвтоответ: ${text.slice(0, 120)}\n@@END`), 30);
 }
 
 input.addEventListener('keydown', (event) => {
