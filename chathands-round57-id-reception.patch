@@ -1,0 +1,1066 @@
+diff --git a/PATCHES.md b/PATCHES.md
+index 95a7544..85796b6 100644
+--- a/PATCHES.md
++++ b/PATCHES.md
+@@ -2500,3 +2500,74 @@ Input» (заодно зафиксировано, что доставка при
+ 
+ **Версия.** 0.2.79 (package.json, src/core.ahk, tests/fake-host.mjs,
+ tests/vectors/host-contract.tsv, README.md, docs/TZ.md).
++
++## Раунд 57 — свежесть по номерам команд, тишина по якорю, терпимый маркер (0.2.80)
++
++**Напасть.** Разбор логики получения ответа по жалобам боевых тестов: «ответ приходит, но
++рукочат его как бы не видит, не реагирует», «приходит, реагирует, выполняет, но потом
++очень долго ждёт перед отправкой», «со временем многие чаты перестают видеть ответы».
++Хотя поведение сайтов одно и то же (кнопка покоя у поля, потоковый ответ, @@PC-блоки),
++приём упирался в три горлышка: свежесть решалась помнением истории (снимки узлов и
++ключей плюс двадцатиминутный срок), тишина — только по маркеру конца, который модели
++забывают, а распознавание маркера требовало идеальных знаков вокруг скобок. Направление
++правки задал пользователь: «зачем помнить историю чата — нужно просто получить команду
++с номером больше предыдущего, без накопления номеров»; «в парсинге ошибки были в знаках
++после скобок — нужны просто конкретные закрывающие скобки».
++
++**Свежесть по номерам (`web/agent/agent.src.js`).** В момент нажатия (markTrigger)
++снимается пол — наибольший номер среди завершённых блоков на странице (новая чистая
++функция `maxBlockId`); при вооружении (noteComposer, armSent) пол фиксируется в двух
++числах — `floorId` и `lastAcceptedId`, — накопления состояния нет, при каждой отправке
++счёт начинается заново. Блок свежий, если `idFreshDue`: вооружены (ждём ответ), номер
++целый, больше последнего принятого, не ниже пола нумерации инструкции (`anchorIdOk`) и
++— когда примета сообщения на месте — стоит ниже нашего сообщения. Порядок номеров
++заменил снимки узлов и ключей для блоков с номером: `isAfter` остался запасным путём
++только для блоков без номера (номер по инструкции обязателен, без него порядок не
++определить), путь якоря `anchorAfter` убран — его делает пол. (`web/shared/engine.js`)
++Для свежести убран двадцатиминутный `ARM_TTL`: ответ, пришедший через сорок минут
++(долгое размышление, длинная генерация), — ответ на наше сообщение, а не история;
++снимок остался только для плашки «частичный ответ».
++
++**Тишина по якорю (`web/agent/agent.src.js`, `quietSeal`).** Решение тишины вынесено в
++чистую функцию: конец ответа объявляется немедленно, если маркер нашёлся **или якорь
++уже судил** (`anchorDone` — кнопка покоя вернулась при пустом поле); пауза под
++обязательным маркером держится только пока нет ни того ни другого и страница не в
++застое. `checkAnchorReception`, объявив якорь, зовёт `scan()` и `onQuiet()` сразу.
++Раньше ветка sealed решалась только по маркеру: каждый забытый моделью `@@END(код)`
++(комментарии в коде признают — чем длиннее разговор, тем чаще) стоил удержания тишины
++до 90 секунд, а доставку спасал только принудительный `armFallback` через 20 секунд —
++это и есть симптом «выполнило, но очень долго ждёт перед отправкой». Якорь — главный
++сигнал готовности с Раунда 52, теперь он главный и для тишины.
++
++**Терпимый маркер (`lastMarkerLine`).** Классы знаков вокруг маркера дополнены знаками
++препинания и нулевым пробелом: точка, скобки, тире, многоточие и кавычки после
++закрывающей скобки (`@@END(код).`, `«@@END(код)»`, `— @@END(код)`) больше не ломают
++узнавание — раньше такой маркер не находился, и обмен ждал застоя или таймаута. Буквы
++в класс не входят: строка-инструкции и цитаты маркера концом ответа по-прежнему не
++считаются. Для диалога (`scanReply`) добавлен пол — позиция конца нашего последнего
++сообщения: пара маркеров выше пола — прошлая реплика, она не уходит как ответ на новое
++сообщение; структурная проверка заменила фильтр повторов по содержимому пары
++(`postedReplies` очищается при вооружении — одинаковые подряд реплики «Хорошо» больше
++не отбрасывались навсегда и не вешали диалог до таймаута).
++
++**Обрыв при ожидании (`truncationDue`).** Диагноз «блок начат и не закрыт, страница
++затихла» больше не привязан к разбору истории: работает и при живом ожидании ответа.
++Раньше состояния «ждём + есть `@@PC` + последний блок не закрыт» не предупреждал никто
++(плашка тишины требовала «вообще нет блоков», обрыв — «ответа не ждём»): сайт свернул
++ответ — обмен висел молча, и это один из путей симптома «перестают видеть ответы».
++
++**Языки примет генерации.** `OPS.isGenerating` и `NOT_JUDGE_WORDS` узнают `停止`,
++`中断`, `stoppen`, `anhalten`, `detener`, `arrêter`: локализованная кнопка стоп больше
++не выдаётся за покой (судья у поля не судит по ней, генерация не объявляется тишиной).
++
++**Тесты.** (`tests/unit/reply.test.mjs`) Новые сценарии: `quietSeal` (якорь без
++маркера, пауза, застой), `maxBlockId` (наибольший номер, незавершённые и без номера —
++не в счёт, результат — не блок), `idFreshDue` (порядок, пол инструкции, примета,
++вооружение), знаки после скобки у `lastMarkerLine`, `scanReply` с полом; `truncationDue`
++переведён на новую сигнатуру — обрыв диагностируется и при ожидании.
++(`tests/unit/engine.test.mjs`) Сценарий двадцати минут заменён: долгий ответ
++выполняется, а не помечается историей. Всего 185 модульных сценариев зелёные; бандл
++пересобран, статическая проверка проходит. Браузерные тесты по-прежнему ждут Chromium.
++
++**Версия.** 0.2.80 (package.json, src/core.ahk, tests/fake-host.mjs,
++tests/vectors/host-contract.tsv, README.md, docs/TZ.md).
+diff --git a/README.md b/README.md
+index 68dd772..a4d1ff6 100644
+--- a/README.md
++++ b/README.md
+@@ -12,7 +12,7 @@ Windows и сам отправляет результат обратно в ча
+ > исходный код. Для человека порядок тот же: сначала «Как это устроено» и «Что это даёт»,
+ > затем установка и практика, в конце — проверка и разработка.
+ 
+-Версия 0.2.79. Логика покрыта автотестами (180 модульных сценариев и 32 сценария в
++Версия 0.2.80. Логика покрыта автотестами (185 модульных сценариев и 32 сценария в
+ настоящем браузере проходят), окно с
+ настоящим WebView2 проверено в работе. Полное описание требований — в
+ [docs/TZ.md](docs/TZ.md); о том, что проверено и что нет, — в разделе
+@@ -501,7 +501,7 @@ ChatHands и рабочую папку. Инструкции и результа
+ 
+ | Набор | Проверок | Что покрывает |
+ | --- | --- | --- |
+-| `npm test` | 159 | разбор блоков, проверка цепочек, политика подтверждений, выполнение, формат результата, доставка в чат, движок панели: пауза, устаревшие карточки, замена текста в поле чата, настройки, предохранитель «Стоп» и зачистка при снятии, выбор элемента: переехавший сайт, отмена из панели, просроченные результаты, быстрая проверка без подключения |
++| `npm test` | 185 | разбор блоков, проверка цепочек, политика подтверждений, выполнение, формат результата, доставка в чат, движок панели: пауза, устаревшие карточки, замена текста в поле чата, настройки, предохранитель «Стоп» и зачистка при снятии, выбор элемента: переехавший сайт, отмена из панели, просроченные результаты, быстрая проверка без подключения |
+ | `npm run test:browser` | 31 | панель, сценарий страницы чата и песочница в настоящем Chromium: весь путь «блок на странице → подтверждение → выполнение → результат в поле чата» на учебной странице чата |
+ | `core.test.ahk` | 341 (+1 пропущена) | ядро на AutoHotkey: пути и выход из папки, ссылки, копирование и перенос папок, кодировки, удаление и замена, запуск и остановка программ, хранилище |
+ | `app.test.ahk` | 265 | окно на AutoHotkey с заглушкой WebView2: кто кому доверяет, какие адреса и команды разрешены, расстановка страниц; **каждое обращение к WebView2 сверено с описанием библиотеки** |
+diff --git a/docs/TZ.md b/docs/TZ.md
+index 59ec63d..00c6b0d 100644
+--- a/docs/TZ.md
++++ b/docs/TZ.md
+@@ -1,6 +1,6 @@
+ # ChatHands — техническое задание
+ 
+-Версия документа соответствует ChatHands 0.2.79. Документ описывает, что инструмент должен
++Версия документа соответствует ChatHands 0.2.80. Документ описывает, что инструмент должен
+ делать и каким правилам подчиняться. Состояние реализации и проверки каждого раздела — в
+ [разделе 11](#11-проверка-и-приёмка) и в `README.md`.
+ 
+diff --git a/package.json b/package.json
+index a139f51..9354117 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "chathands",
+-  "version": "0.2.79",
++  "version": "0.2.80",
+   "private": true,
+   "description": "ChatHands — «руки» для ИИ в обычном веб-чате: окно на AutoHotkey v2 и WebView2 выполняет команды ИИ в выбранной папке Windows",
+   "type": "module",
+diff --git a/src/core.ahk b/src/core.ahk
+index a84980c..60ddbc4 100644
+--- a/src/core.ahk
++++ b/src/core.ahk
+@@ -315,7 +315,7 @@ class HandsText {
+ 
+ ; ───────────────────────── ядро ─────────────────────────
+ class HandsCore {
+-    static Version := '0.2.79'
++    static Version := '0.2.80'
+ 
+     ; Типы файлов, которые команда open открывает без включённого запуска программ.
+     static SafeOpenTypes := HandsCore.MakeSet('txt md log csv tsv json xml yaml yml ini pdf png jpg jpeg gif bmp webp docx xlsx pptx rtf odt ods odp html htm')
+diff --git a/tests/fake-host.mjs b/tests/fake-host.mjs
+index 9401739..cf8313f 100644
+--- a/tests/fake-host.mjs
++++ b/tests/fake-host.mjs
+@@ -213,7 +213,7 @@ export function createFakeHost(options = {}) {
+   }
+ 
+   const core = {
+-    hello: () => ['0.2.79', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
++    hello: () => ['0.2.80', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
+     'ws.choose'() {
+       if (!state.pick) throw new HandsError('cancelled', 'папка не выбрана');
+       if (!/^[a-z]:\\[^\\]/i.test(state.pick) || /^[a-z]:\\(windows|program files|users)(\\|$)/i.test(state.pick)) throw new HandsError('bad_root', 'системная папка рабочей папкой быть не может');
+diff --git a/tests/unit/engine.test.mjs b/tests/unit/engine.test.mjs
+index 9763389..fdd2261 100644
+--- a/tests/unit/engine.test.mjs
++++ b/tests/unit/engine.test.mjs
+@@ -1157,7 +1157,7 @@ test('предел автоматических ходов: дальше бло
+   }
+ });
+ 
+-test('состояние «ждём ответа ИИ» кончается: перезагрузка страницы и 20 минут', async () => {
++test('состояние «ждём ответа ИИ» кончается перезагрузкой; долгий ответ историей не становится (Раунд 57)', async () => {
+   const t = await createRig({ mode: 'auto' });
+   try {
+     t.chat.userSends();
+@@ -1166,11 +1166,15 @@ test('состояние «ждём ответа ИИ» кончается: пе
+     await settle();
+     assert.equal(t.entry(1).status, 'history', 'после перезагрузки всё на странице — старое');
+     t.chat.userSends();
+-    await t.clock.advance(21 * 60 * 1000);
++    // Двадцатиминутный срок свежести убран: свежесть решает страница по номерам команд,
++    // пол снимается при отправке. Ответ, пришедший через сорок минут (долгое
++    // размышление, длинная генерация), — ответ на наше сообщение, а не история.
++    await t.clock.advance(40 * 60 * 1000);
+     t.chat.blocks(block(2, [['fs.write', 'b.txt', '1']]));
+     await settle();
+-    assert.equal(t.entry(2).status, 'history');
+-    assert.equal(existsSync(file(t, 'a.txt')) || existsSync(file(t, 'b.txt')), false);
++    assert.equal(t.entry(2).status, 'done', 'долгий ответ выполняется, а не помечается историей');
++    assert.equal(existsSync(file(t, 'a.txt')), false, 'блок до перезагрузки не выполнялся');
++    assert.equal(existsSync(file(t, 'b.txt')), true);
+   } finally {
+     t.cleanup();
+   }
+diff --git a/tests/unit/reply.test.mjs b/tests/unit/reply.test.mjs
+index 0228345..6d7e632 100644
+--- a/tests/unit/reply.test.mjs
++++ b/tests/unit/reply.test.mjs
+@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
+ import { readFileSync } from 'node:fs';
+ import { join, dirname } from 'node:path';
+ import { fileURLToPath } from 'node:url';
++import { scanBlocks } from '../../web/shared/blocks.js';
+ 
+ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+ const bundle = readFileSync(join(ROOT, 'web', 'agent', 'agent.bundle.js'), 'utf8');
+@@ -34,11 +35,11 @@ function extractFn(name) {
+   return source;
+ }
+ 
+-const names = ['hashText', 'blockKey', 'lastMarkerLine', 'scanReply', 'markerGate', 'noBlockDue', 'truncationDue', 'commandIdOf', 'anchorIdOk', 'anchorAcceptDue'];
++const names = ['hashText', 'blockKey', 'lastMarkerLine', 'scanReply', 'markerGate', 'quietSeal', 'noBlockDue', 'truncationDue', 'commandIdOf', 'maxBlockId', 'idFreshDue', 'anchorIdOk', 'anchorAcceptDue'];
+ const fn = new Function(
+-  `${names.map(extractFn).join('\n')}; return { ${names.join(', ')} };`,
++  `const PC_MARK = '@@PC';\n${names.map(extractFn).join('\n')}; return { ${names.join(', ')} };`,
+ )();
+-const { lastMarkerLine, scanReply, blockKey, markerGate, noBlockDue, truncationDue, commandIdOf, anchorIdOk, anchorAcceptDue } = fn;
++const { lastMarkerLine, scanReply, blockKey, markerGate, quietSeal, noBlockDue, truncationDue, commandIdOf, maxBlockId, idFreshDue, anchorIdOk, anchorAcceptDue } = fn;
+ 
+ const promptFull = [
+   'ChatHands ведёт между тобой и второй моделью последовательный диалог. Это обычное сообщение, не команда для компьютера.',
+@@ -135,13 +136,66 @@ test('noBlockDue: молчание без блоков признаётся то
+   assert.equal(noBlockDue(true, false, 90000, 90000, true), false, 'уже предупреждено — не повторяем');
+ });
+ 
+-test('truncationDue: оборванный блок признаётся у не ждущего, с отметкой, без закрытия и после срока', () => {
+-  assert.equal(truncationDue(false, true, false, 12000, 12000, false), true);
+-  assert.equal(truncationDue(false, true, false, 11000, 12000, false), false, 'страница живая — модель может печатать');
+-  assert.equal(truncationDue(false, true, true, 12000, 12000, false), false, 'последний блок закрыт — обрыва нет');
+-  assert.equal(truncationDue(true, true, false, 12000, 12000, false), false, 'ждём ответ: обрыв покажет плашка тишины, не это');
+-  assert.equal(truncationDue(false, false, false, 12000, 12000, false), false, 'блоков на странице нет');
+-  assert.equal(truncationDue(false, true, false, 12000, 12000, true), false, 'уже предупреждено — не повторяем');
++test('truncationDue: оборванный блок признаётся и при ожидании, и без него — с отметкой, без закрытия и после срока', () => {
++  assert.equal(truncationDue(true, false, 12000, 12000, false), true, 'ждём ответ: свёрнутый сайт блок тоже диагностируется (Раунд 57)');
++  assert.equal(truncationDue(true, false, 11000, 12000, false), false, 'страница живая — модель может печатать');
++  assert.equal(truncationDue(true, true, 12000, 12000, false), false, 'последний блок закрыт — обрыва нет');
++  assert.equal(truncationDue(false, false, 12000, 12000, false), false, 'блоков на странице нет');
++  assert.equal(truncationDue(true, false, 12000, 12000, true), false, 'уже предупреждено — не повторяем');
++});
++
++test('quietSeal: якорь объявляет готовность без маркера; обязательный маркер держит тишину только до застоя', () => {
++  assert.deepEqual(quietSeal(false, true, true, 1000, 90000), { sealed: true, hold: false }, 'якорь — конец ответа, маркер не обязателен (Раунд 57)');
++  assert.deepEqual(quietSeal(true, false, true, 1000, 90000), { sealed: true, hold: false }, 'маркер найден — сразу');
++  assert.deepEqual(quietSeal(true, true, true, 1000, 90000), { sealed: true, hold: false }, 'оба сигнала');
++  assert.deepEqual(quietSeal(false, false, true, 1000, 90000), { sealed: false, hold: true }, 'нет маркера и якоря — тишина на паузе');
++  assert.deepEqual(quietSeal(false, false, true, 90000, 90000), { sealed: false, hold: false }, 'застой отпускает паузу');
++  assert.deepEqual(quietSeal(false, false, false, 1000, 90000), { sealed: false, hold: false }, 'без обязательного маркера паузы нет');
++});
++
++test('idFreshDue: свежесть по номеру — вооружен, номер больше предыдущего и не ниже пола', () => {
++  assert.equal(idFreshDue(1001, 1000, 1000, true, true), true, 'следующий номер — свежий');
++  assert.equal(idFreshDue(1001, 1001, 1000, true, true), false, 'номер не больше предыдущего — прошлое');
++  assert.equal(idFreshDue(1000, 0, 1000, true, true), true, 'ровно стартовый номер — свежий');
++  assert.equal(idFreshDue(999, 0, 1000, true, true), false, 'ниже пола инструкции — прошлые сессии');
++  assert.equal(idFreshDue(1001, 1000, 1000, false, true), false, 'примета на месте, блок выше нашего сообщения');
++  assert.equal(idFreshDue(1001, 1000, 1000, true, false), false, 'не вооружены — ответа не ждём');
++  assert.equal(idFreshDue(NaN, 1000, 0, true, true), false, 'номера нет — решает старый путь');
++  assert.equal(idFreshDue(1001, 1000, 0, true, true), true, 'пол инструкции неизвестен — решает порядок');
++});
++
++test('maxBlockId: наибольший номер среди завершённых блоков — пол нумерации страницы', () => {
++  assert.equal(maxBlockId(scanBlocks('обычный текст без блоков')), 0, 'блоков нет — пол ноль');
++  assert.equal(maxBlockId(scanBlocks('@@PC {"id":1001,"steps":[]} и @@PC {"id":1005,"steps":[]}')), 1005, 'берётся наибольший');
++  assert.equal(maxBlockId(scanBlocks('@@PC {"id":"1003","steps":[]}')), 1003, 'строковый номер тоже годен');
++  assert.equal(maxBlockId(scanBlocks('@@PC {"id":1009,"steps":[')), 0, 'незавершённый блок не учитывается');
++  assert.equal(maxBlockId(scanBlocks('@@PC {"steps":[]}')), 0, 'блок без номера не учитывается');
++  assert.equal(maxBlockId(scanBlocks('@@PC-RESULT {"id":5000,"ok":true}')), 0, 'результат — не блок');
++  assert.equal(maxBlockId(null), 0, 'пустой ввод');
++  assert.equal(maxBlockId([{ complete: true, json: '{"id":7,"steps":[]}' }]), 7, 'принимает готовые блоки напрямую');
++});
++
++test('lastMarkerLine: знаки после закрывающей скобки и перед маркером не мешают; буквы мешают', () => {
++  const dotted = 'Ответ готов.\n@@END(0f3737).\n';
++  assert.ok(lastMarkerLine(dotted, '@@END(0f3737)', dotted.length, false) >= 0, 'точка после скобки');
++  const dash = '— @@END(0f3737)\n';
++  assert.ok(lastMarkerLine(dash, '@@END(0f3737)', dash.length, false) >= 0, 'тире перед маркером');
++  const quoted = '«@@END(0f3737)»\n';
++  assert.ok(lastMarkerLine(quoted, '@@END(0f3737)', quoted.length, false) >= 0, 'кавычки вокруг маркера');
++  const ellipsis = '…@@END(0f3737)…\n';
++  assert.ok(lastMarkerLine(ellipsis, '@@END(0f3737)', ellipsis.length, false) >= 0, 'многоточие по краям');
++  const letters = 'Готово @@END(0f3737) жди дальше\n';
++  assert.equal(lastMarkerLine(letters, '@@END(0f3737)', letters.length, false), -1, 'буквы после маркера — не конец ответа');
++});
++
++test('scanReply с полом: пара выше нашей приметы — не ответ, ниже — ответ; без пола решает фильтр повторов', () => {
++  const page = `${marker(reply1)}\n\nнаше сообщение\n\n${marker('Новая реплика')}`;
++  const secondAt = page.lastIndexOf('@@REPLY');
++  const floor = page.slice(0, secondAt).replace(/[\s\u00a0\u200b\ufeff]+/g, '').length;
++  assert.equal(scanReply(page, floor), 'Новая реплика', 'пара ниже пола — ответ на это сообщение');
++  assert.equal(scanReply(page, floor + 10000), '', 'пол за последней парой — ответа ещё нет, старая пара не уходит');
++  assert.equal(scanReply(page), 'Новая реплика', 'без пола — как раньше, решает фильтр повторов в onQuiet');
++  assert.equal(scanReply(page, -1), 'Новая реплика', 'отрицательный пол — фильтр выключен');
+ });
+ 
+ test('commandIdOf: номер команды извлекается из JSON блока, отсутствует или не число — NaN', () => {
+diff --git a/tests/vectors/host-contract.tsv b/tests/vectors/host-contract.tsv
+index 9cf2632..86d1feb 100644
+--- a/tests/vectors/host-contract.tsv
++++ b/tests/vectors/host-contract.tsv
+@@ -90,7 +90,7 @@ store.append	settings	x	=>	err	bad_args
+ store.set	journal	x	=>	err	bad_args
+ 
+ # запуск программ: выключен, пока пользователь не включит его в окне Windows
+-hello	=>	ok	0.2.79	*	*	*	deny	*	0	*	0
++hello	=>	ok	0.2.80	*	*	*	deny	*	0	*	0
+ cfg.runPolicy	=>	ok	deny	0
+ proc.run	echo 1	=>	err	run_disabled
+ fs.write	tool.exe	MZ	=>	ok	2	0	utf-8
+diff --git a/web/agent/agent.bundle.js b/web/agent/agent.bundle.js
+index a70ed67..c250963 100644
+--- a/web/agent/agent.bundle.js
++++ b/web/agent/agent.bundle.js
+@@ -503,6 +503,9 @@ let noblockPosted = false; // предупреждение «страница м
+ let truncatedPosted = false; // предупреждение «блок на странице оборван» уже отправлено
+ let lastTail = null; // последний текстовый узел страницы: вокруг него прижимается прокрутка
+ let sessionFloor = 0; // стартовый номер нумерации блоков текущей инструкции (от панели): ниже — прошлое
++let pendingFloorId = null; // пол нумерации, снятый в момент нажатия — до того, как ответ ИИ начал появляться
++let floorId = 0; // пол нумерации текущего ожидания: наибольший номер блока на странице в момент отправки
++let lastAcceptedId = 0; // наибольший номер блока, отданный панели в этом ожидании (Раунд 57: свежесть по номерам)
+ let genBusySeenAt = 0; // когда в последний раз видели занятость: генерация или неготовая кнопка-якорь
+ let anchorDone = false; // кнопка-якорь объявила ответ готовым в этом ожидании
+ let anchorCheckedAt = 0; // когда кнопку-якорь проверяли в последний раз (троттлинг проверки)
+@@ -550,12 +553,21 @@ function noteComposer() {
+       truncatedPosted = false;
+       genBusySeenAt = 0; // приметы занятости нового ожидания считаются заново
+       anchorDone = false;
++      // Свежесть по номерам (Раунд 57): пол — наибольший номер на странице в момент
++      // отправки, дальше новым считается только блок с номером больше предыдущего
++      // принятого. История чата не запоминается: старые блоки отсекает пол, а не
++      // снимки узлов и ключей. Повтор одинаковой реплики диалога снимается очисткой
++      // фильтра: структурно её отсекает пол (см. scanReply).
++      postedReplies.length = 0;
++      floorId = pendingFloorId !== null ? pendingFloorId : maxBlockId(scanBlocks(collectText().text));
++      lastAcceptedId = floorId;
+       chatBox = null;
+       chatBoxAt = 0;
+       userHoldsScroll = false;
+     }
+     pendingBefore = null;
+     pendingKeys = null;
++    pendingFloorId = null;
+     // Текст ушедшего сообщения прилагается: панель отличает свои отправки (инструкция,
+     // результат) от сообщения, набранного пользователем на странице вручную.
+     post({ t: 'sent', text: previousComposer.slice(0, 100000) });
+@@ -591,6 +603,18 @@ function markerGate(sealed, armed, since, nowMs, graceMs) {
+   return { deliver: false, grace: false };
+ }
+ 
++/** Решение тишины (onQuiet): sealed — конец ответа объявляется немедленно, hold —
++ * тишина держится в ожидании обязательного маркера. Раунд 57: якорь (anchorDone —
++ * кнопка покоя вернулась при пустом поле) объявляет готовность без маркера: раньше
++ * ветка sealed решалась только по маркеру, и каждый забытый моделью @@END(код) стоил
++ * удержания тишины до STALL_MS — «выполнило, но очень долго ждёт перед отправкой».
++ * Чистая функция: проверяется юнит-тестами из собранного бандла. */
++function quietSeal(markerSealed, anchorDone, endMarkRequired, stillMs, stallMs) {
++  const sealed = markerSealed === true || anchorDone === true;
++  const hold = !sealed && endMarkRequired === true && stillMs < stallMs;
++  return { sealed, hold };
++}
++
+ function scan() {
+   scanTimer = 0;
+   noteComposer();
+@@ -699,15 +723,32 @@ function scan() {
+       continue;
+     }
+     stableSince.delete(key);
++    // Свежесть по номеру команды (Раунд 57): блок новее последнего принятого, не ниже
++    // пола нумерации инструкции и — когда примета на месте — стоит ниже нашего
++    // сообщения. Порядок номеров заменяет помнение истории чата: пол хранится одним
++    // числом и сбрасывается при каждой отправке, накопления нет. Снимки узлов и ключей
++    // (isAfter) остаются только для блоков без номера: номер по инструкции обязателен,
++    // а без него порядок не определить.
++    const id = commandIdOf(block.json);
++    let posOk = anchorEnd < 0;
++    if (!posOk) {
++      const at = solidAt.get(block.start);
++      posOk = at !== undefined && at >= anchorEnd;
++    }
++    if (idFreshDue(id, lastAcceptedId, sessionFloor, posOk, armed) && fresh.length < 50) {
++      lastAcceptedId = id;
++      fresh.push({ text: block.json, n: 1, own: typed.has(looseKey(block.json)), after: true, grace: gate.grace });
++      continue;
++    }
+     const count = (counts.get(key) || 0) + 1;
+     counts.set(key, count);
+     if (count > (reported.get(key) || 0) && fresh.length < 50) {
+       reported.set(key, count);
+-      // Свежесть: обычный путь — позиция ниже приметы; путь якоря — снимок ключей и
+-      // нумерация инструкции (примета потеряна, но кнопка объявила готовность).
+-      const live = isAfter(block);
+-      const viaAnchor = !live && anchorAfter(block);
+-      fresh.push({ text: block.json, n: count, own: typed.has(looseKey(block.json)), after: live || viaAnchor, anchor: viaAnchor ? true : undefined, grace: gate.grace });
++      // Номер есть, но не новее пола — прошлое (перерисовка, история, повтор): панели
++      // уходит карточка «история», как и раньше. Номера нет — старый путь свежести:
++      // снимок узлов и ключей на момент отправки плюс позиция ниже приметы.
++      const live = Number.isInteger(id) ? false : isAfter(block);
++      fresh.push({ text: block.json, n: count, own: typed.has(looseKey(block.json)), after: live, grace: gate.grace });
+     }
+   }
+   if (fresh.length) post({ t: 'blocks', list: fresh });
+@@ -752,12 +793,14 @@ function noBlockDue(waiting, hasMark, stillMs, limitMs, posted) {
+   return waiting === true && !hasMark && stillMs >= limitMs && !posted;
+ }
+ 
+-/** Решение «блок на странице оборван»: ответа не ждём (разбор истории после перезагрузки
+- * или чтение разговора), «@@PC» на странице есть, но последний блок не закрыт, страница
+- * неподвижна дольше предела — живая печать страницу меняет, а закрытия в разметке не
+- * появится: сайт свернул или обрезал ответ. Чистая функция: проверяется юнит-тестами. */
+-function truncationDue(waiting, hasMark, lastComplete, stillMs, limitMs, posted) {
+-  return waiting === false && hasMark === true && lastComplete === false && stillMs >= limitMs && !posted;
++/** Решение «блок на странице оборван»: «@@PC» на странице есть, но последний блок не
++ * закрыт, страница неподвижна дольше предела — живая печать страницу меняет, а закрытия
++ * в разметке не появится: сайт свернул или обрезал ответ. Раньше диагноз относился только
++ * к разбору истории (ответа не ждём); с Раунда 57 — и к живому ожиданию: ждём ответа, блок
++ * начат и не закрыт, страница затихла — модель не пишет, сайт показать остаток не даёт.
++ * Чистая функция: проверяется юнит-тестами. */
++function truncationDue(hasMark, lastComplete, stillMs, limitMs, posted) {
++  return hasMark === true && lastComplete === false && stillMs >= limitMs && !posted;
+ }
+ 
+ /** Номер команды внутри JSON блока: поле «id» (число или строка-число). NaN — номера
+@@ -769,6 +812,30 @@ function commandIdOf(json) {
+   try { return Number(JSON.parse(match[1])); } catch { return NaN; }
+ }
+ 
++/** Решение «блок свежий по номеру» (Раунд 57): вооружены (ждём ответ), номер целый,
++ * больше последнего принятого, не ниже пола нумерации инструкции и — когда примета
++ * наша на месте (posOk) — блок стоит ниже нашего сообщения. Порядок номеров заменяет
++ * помнение истории чата: старые блоки отсекает пол, накопления состояния нет.
++ * Чистая функция: проверяется юнит-тестами из собранного бандла. */
++function idFreshDue(id, lastAccepted, sessionFloor, posOk, armed) {
++  return armed === true && Number.isInteger(id) && id > lastAccepted && anchorIdOk(id, sessionFloor) && posOk === true;
++}
++
++/** Наибольший номер команды среди завершённых блоков (см. scanBlocks) — пол нумерации
++ * на момент вызова: всё с номером не больше него — прошлое. Незавершённые блоки и блоки
++ * без номера не учитываются; блоков нет — 0. Один вызов вместо помнения всей истории:
++ * пол снимается в момент отправки (см. markTrigger) и хранится одним числом (Раунд 57).
++ * Чистая функция: проверяется юнит-тестами из собранного бандла. */
++function maxBlockId(blocks) {
++  let max = 0;
++  for (const block of Array.isArray(blocks) ? blocks : []) {
++    if (!block || !block.complete) continue;
++    const id = commandIdOf(block.json);
++    if (Number.isInteger(id) && id > max) max = id;
++  }
++  return max;
++}
++
+ /** Годен ли блок для приёма по якорю: стартовый номер текущей инструкции неизвестен
+  * (floor = 0) — решает снимок страницы на момент отправки; известен — блоки прошлых
+  * сессий (номер ниже стартового) не принимаются, как бы сайт ни переставил разговор
+@@ -824,20 +891,28 @@ function onQuiet() {
+   // приметы нашего последнего сообщения. Раньше поиск шёл по всей странице и находил
+   // @@END прошлого ответа (код один на всю инструкцию) — прошлый конец объявлял ответ
+   // готовым посреди генерации, и результаты уезжали в чат, пока модель ещё писала.
++  clearTimeout(quietTimer); // прямой вызов (якорь объявил покой) гасит отложенную тишину
++  quietTimer = 0;
+   let sealed = false;
+   if (sentAt && !responseSent && cfg.endMark) {
+     const page = collectText();
+     const endAt = lastMarkerLine(page.text, cfg.endMark, page.text.length, false);
+     const floor = endAt >= 0 ? responseFloor(page) : -1;
+     sealed = endAt >= 0 && floor >= 0 && strip(page.text.slice(0, endAt)).length >= floor;
+-    // Персональный маркер с кодом — договор с моделью из инструкции: раз своего маркера
+-    // нет, ответ ещё пишется, и тишина на паузе — не готовность (прежние «обрывки» не
+-    // показываем). Общий маркер @@END без кода — только ускоритель: модели, которой его
+-    // не заказывали, можно и не писать его, поэтому без маркера решают общие приметы
+-    // (генерация, пауза тишины) — как раньше. Исключение у персонального маркера одно —
+-    // неподвижность дольше STALL_MS: так долго размышление не молчит, ответ, видимо,
+-    // оборван без маркера — идём по общему пути ниже, панель увидит «обрывок».
+-    if (!sealed && cfg.endMarkRequired && Date.now() - lastActivityAt < STALL_MS) {
++  }
++  // Решение тишины — в quietSeal: якорь (anchorDone) объявляет готовность без маркера,
++  // обязательный маркер держит паузу только до застоя. Персональный маркер с кодом —
++  // договор с моделью из инструкции: раз своего маркера нет и якорь не судит, ответ
++  // ещё пишется, и тишина на паузе — не готовность (прежние «обрывки» не показываем).
++  // Общий маркер @@END без кода — только ускоритель: модели, которой его не заказывали,
++  // можно и не писать его, поэтому без маркера решают общие приметы (генерация, пауза
++  // тишины). Исключение у персонального маркера одно — неподвижность дольше STALL_MS:
++  // так долго размышление не молчит, ответ, видимо, оборван без маркера — идём по
++  // общему пути ниже, панель увидит «обрывок».
++  if (sentAt && !responseSent) {
++    const decision = quietSeal(sealed, anchorDone, cfg.endMarkRequired, Date.now() - lastActivityAt, STALL_MS);
++    sealed = decision.sealed;
++    if (decision.hold) {
+       quietTimer = setTimeout(onQuiet, cfg.quietMs);
+       return;
+     }
+@@ -890,12 +965,17 @@ function onQuiet() {
+   if (sentAt && !responseSent) {
+     // Ответ — только то, что стоит между маркерами: ищем снизу вверх, последний
+     // '@@END' на странице, а перед ним ближайший '@@REPLY' (см. scanReply). Пара без
+-    // закрытия (модель ещё печатает) и прошлая, уже отправленная реплика отсеиваются
+-    // — тогда тишина просто ждёт дальше. Мусор со страницы вместо ответа не
+-    // отправляется никогда. Диалог моделей приходит к этому и через sealed-путь:
+-    // его '@@END' без кода — тот же сигнал готовности.
++    // закрытия (модель ещё печатает) отсеивается — тогда тишина просто ждёт дальше.
++    // Пара ВЫШЕ приметы нашего сообщения (floor) — прошлая реплика: без этой проверки
++    // сразу после отправки старая пара уходила бы как ответ на новое сообщение (Раунд
++    // 57: замена фильтра повторов по содержимому — он одинаковые подряд реплики
++    // отбрасывал навсегда). Примета не найдена — ответ не ищем вовсе: без неё свежесть
++    // не определить, а старая пара за новую не выдастся. Мусор со страницы вместо
++    // ответа не отправляется никогда. Диалог моделей приходит к этому и через
++    // sealed-путь: его '@@END' без кода — тот же сигнал готовности.
+     const pageText = collectText().text;
+-    const reply = scanReply(pageText);
++    const floor = responseFloor({ text: pageText });
++    const reply = floor >= 0 ? scanReply(pageText, floor) : '';
+     const key = reply ? blockKey(reply) : '';
+     if (reply && !postedReplies.includes(key)) {
+       postedReplies.push(key);
+@@ -907,14 +987,19 @@ function onQuiet() {
+ }
+ 
+ // Позиция последнего вхождения маркера до предела, стоящего в начале строки
+-// (перед ним — только пустые знаки и оформление вроде ** или >). Для маркера начала
+-// реплики (tail = true) текст после маркера в той же строке разрешён — это начало
+-// реплики («@@REPLY Привет»); для закрывающего маркера после него — только пустые
+-// знаки и оформление. Маркеры посреди строки (наша строка-инструкция «… — @@REPLY,
+-// последняя — @@END. …») так не выглядят и потому автоматически пропускаются.
++// (перед ним — только пустые знаки, оформление вроде ** или > и знаки препинания).
++// Для маркера начала реплики (tail = true) текст после маркера в той же строке разрешён
++// — это начало реплики («@@REPLY Привет»); для закрывающего маркера после него — только
++// пустые знаки, оформление и знаки препинания. Маркеры посреди строки (наша строка-
++// инструкция «… — @@REPLY, последняя — @@END. …») так не выглядят и потому
++// автоматически пропускаются.
+ // Пустые знаки — \s, а не [ \t]: сайты вставляют после маркера неразрывный пробел
+ // (Gemini ставит &nbsp; сразу за @@END, и с классом [ \t] маркер не узнавался — приём
+-// ответа стоял до перезагрузки вкладки). -1 — не найдено.
++// ответа стоял до перезагрузки вкладки). Раунд 57: в класс добавлены знаки
++// препинания и нулевой пробел — модели ставят после закрывающей скобки точку, скобку,
++// тире или многоточие, и раньше такой маркер не узнавался: команда ждала конец ответа
++// до застоя, диалог — до таймаута. Буквы в класс не входят: строка-инструкция и цитаты
++// маркера по-прежнему концом ответа не считаются. -1 — не найдено.
+ function lastMarkerLine(text, marker, limit, tail) {
+   for (;;) {
+     const at = text.lastIndexOf(marker, limit - 1);
+@@ -922,8 +1007,8 @@ function lastMarkerLine(text, marker, limit, tail) {
+     const lineStart = text.lastIndexOf('\n', at) + 1;
+     const lineEndAt = text.indexOf('\n', at);
+     const line = text.slice(lineStart, lineEndAt < 0 ? text.length : lineEndAt);
+-    if (/^[\s>*_`~#-]*$/.test(line.slice(0, at - lineStart))
+-      && (tail || /^[\s>*_`~#-]*$/.test(line.slice(at - lineStart + marker.length)))) return at;
++    if (/^[\s\u200b>*_`~#.,…:;!?«»"'()\[\]{}—–-]*$/.test(line.slice(0, at - lineStart))
++      && (tail || /^[\s\u200b>*_`~#.,…:;!?«»"'()\[\]{}—–-]*$/.test(line.slice(at - lineStart + marker.length)))) return at;
+     limit = at;
+     if (!limit) return -1; // маркер стоит в самом начале текста и строкой не признан — раньше искать нечего
+   }
+@@ -931,18 +1016,24 @@ function lastMarkerLine(text, marker, limit, tail) {
+ 
+ // Ответ — текст между маркерами, ищем снизу вверх: последний '@@END' на своей строке,
+ // а перед ним ближайший '@@REPLY' в начале строки. Всё между ними — реплика, сами
+-// маркеры не входят. Никаких зон и идентификации сообщений не нужно: строка-инструкция
+-// лежит выше последней пары и на своих строках маркеров не имеет, поэтому в интервал
+-// не попадает; прошлая реплика тоже «ниже» её не оказывается — она выше и отсеивается
+-// фильтром повторов в onQuiet. Пока модель печатает, закрывающего '@@END' после её
+-// '@@REPLY' ещё нет, и функция возвращает прошлую (уже отправленную) пару или пусто —
+-// то есть «ждать». Текст после маркера в той же строке — начало реплики: модели часто
+-// пишут «@@REPLY Привет».
+-function scanReply(text) {
++// маркеры не входят. Строка-инструкция лежит выше последней пары и на своих строках
++// маркеров не имеет, поэтому в интервал не попадает.
++// floor — позиция конца нашего последнего сообщения в сплошном тексте (см.
++// responseFloor): пара, заканчивающаяся выше приметы, — прошлая реплика, а не ответ на
++// это сообщение; так структурно отсекается и старая пара сразу после отправки (модель
++// ещё не ответила), и повтор одинаковой реплики (Раунд 57: фильтр postedReplies по
++// содержимому пары одинаковые подряд реплики отбрасывал навсегда). floor < 0 или не
++// передан — фильтр выключен, решает только фильтр повторов в onQuiet. Пока модель
++// печатает, закрывающего '@@END' после её '@@REPLY' ещё нет, и функция возвращает
++// пустоту — то есть «ждать». Текст после маркера в той же строке — начало реплики:
++// модели часто пишут «@@REPLY Привет».
++function scanReply(text, floor) {
++  const limit = Number.isFinite(floor) ? floor : -1;
+   let probe = text.length;
+   for (;;) {
+     const endAt = lastMarkerLine(text, '@@END', probe, false);
+     if (endAt < 0) return '';
++    if (limit >= 0 && text.slice(0, endAt).replace(/[\s\u00a0\u200b\ufeff]+/g, '').length < limit) return '';
+     const at = lastMarkerLine(text, '@@REPLY', endAt, true);
+     if (at < 0) return '';
+     const lineStart = text.lastIndexOf('\n', at) + 1;
+@@ -1018,7 +1109,7 @@ function scheduleEndCheck() {
+ // перехватывается: судья только смотрит на страницу.
+ 
+ // Слова, по которым кнопка НЕ судит о состоянии покоя: инструменты и генерация.
+-const NOT_JUDGE_WORDS = /attach|upload|file|plus|emoji|image|camera|search|menu|setting|model|tool|прикреп|файл|поиск|настрой|меню|инструм|картин|камер|stop|cancel|останов|прервать|стоп|отмен/i;
++const NOT_JUDGE_WORDS = /attach|upload|file|plus|emoji|image|camera|search|menu|setting|model|tool|прикреп|файл|поиск|настрой|меню|инструм|картин|камер|stop|cancel|останов|прервать|стоп|отмен|停止|生成|stoppen|anhalten|detener|arrêter/i;
+ // Слова кнопок состояния покоя: они усиливают кандидата (микрофон, отправка).
+ const JUDGE_IDLE_WORDS = /mic|voice|dictat|record|send|submit|отправ|голос|микрофон|дикт|запис|послат/i;
+ 
+@@ -1085,16 +1176,6 @@ function anchorProbe() {
+   return composer ? composerJudge(composer) : { ready: null, dormant: null };
+ }
+ 
+-/** Свежесть блока по якорю: текста блока не было на странице в момент отправки
+- * (снимок ключей) и номер команды не ниже стартового номера текущей инструкции.
+- * Работает, когда текстовая примета потеряна: сайт переформатировал или свернул
+- * наше сообщение, и «выше или ниже приметы» определить нельзя. */
+-function anchorAfter(block) {
+-  if (!anchorDone) return false;
+-  if (beforeSendKeys.size && beforeSendKeys.has(looseKey(block.json))) return false;
+-  return anchorIdOk(commandIdOf(block.json), sessionFloor);
+-}
+-
+ function checkAnchorReception() {
+   const now = Date.now();
+   if (!sentAt || responseSent || anchorDone) return;
+@@ -1110,6 +1191,10 @@ function checkAnchorReception() {
+   if (anchorAcceptDue(sentAt > 0 && !responseSent, true, true, anchorDone)) {
+     anchorDone = true;
+     scan(); // разбор страницы немедленно: ответ получен, сайт ждёт ввода
++    // Тишина тоже сразу (Раунд 57): якорь — главный сигнал готовности, sealed-ветка
++    // onQuiet его признаёт, и результат уходит в чат, не дожидаясь ни маркера конца
++    // (модель его часто забывает), ни девяноста секунд застоя.
++    onQuiet();
+   }
+ }
+ 
+@@ -1268,8 +1353,8 @@ const OPS = {
+       // по делу и без него, и ложная примета навсегда задерживала бы тишину.
+       const attrs = [root.getAttribute('aria-label'), root.getAttribute('title'), root.getAttribute('data-testid')].join(' ').slice(0, 300).toLowerCase();
+       const label = `${attrs} ${(root.textContent || '').slice(0, 300).toLowerCase()}`;
+-      if (/stop generating|stop response|stop streaming|остановить генерац|остановить ответ|прекратить генерац|cancel response/.test(label)) return { generating: true };
+-      if (/\bstop\b|остановить|прервать|стоп/.test(attrs)) return { generating: true };
++      if (/stop generating|stop response|stop streaming|остановить генерац|остановить ответ|прекратить генерац|cancel response|停止生成|生成を停止|detener respuesta|arrêter la réponse|stoppen|anhalten/.test(label)) return { generating: true };
++      if (/\bstop\b|остановить|прервать|стоп|停止|中断/.test(attrs)) return { generating: true };
+     }
+     return { generating: false };
+   },
+@@ -1389,11 +1474,16 @@ const OPS = {
+     truncatedPosted = false;
+     genBusySeenAt = 0; // приметы занятости нового ожидания считаются заново
+     anchorDone = false;
++    // Пол нумерации и очистка фильтра реплик — как в noteComposer (Раунд 57).
++    postedReplies.length = 0;
++    floorId = pendingFloorId !== null ? pendingFloorId : maxBlockId(scanBlocks(collectText().text));
++    lastAcceptedId = floorId;
+     chatBox = null;
+     chatBoxAt = 0;
+     userHoldsScroll = false;
+     pendingBefore = null;
+     pendingKeys = null;
++    pendingFloorId = null;
+     if (Number.isFinite(message.startId) && message.startId > 0) sessionFloor = Math.round(message.startId);
+     return { ok: true, armed: true };
+   },
+@@ -1725,9 +1815,10 @@ function heartbeat() {
+       noblockPosted = true;
+       post({ t: 'noblock', href: location.href.slice(0, 300) });
+     }
+-  } else {
+-    checkTruncation(text, stillMs);
+   }
++  // Оборванный блок осматривается и при ожидании, и без него: свёрнутый сайтом ответ
++  // одинаково невиден в живом обмене и в истории после перезагрузки (Раунд 57).
++  checkTruncation(text, stillMs);
+   heartbeatTimer = setTimeout(heartbeat, 2000);
+ }
+ 
+@@ -1745,7 +1836,7 @@ function checkTruncation(text, stillMs) {
+     truncatedPosted = false;
+     return;
+   }
+-  if (!truncationDue(sentAt > 0, true, Boolean(last && !last.complete), stillMs, DIAGNOSIS_STILL_MS, truncatedPosted)) return;
++  if (!truncationDue(true, Boolean(last && !last.complete), stillMs, DIAGNOSIS_STILL_MS, truncatedPosted)) return;
+   truncatedPosted = true;
+   post({ t: 'truncated', partial: String((last && last.json) || '').slice(0, 200) });
+ }
+@@ -1799,8 +1890,12 @@ function markTrigger() {
+   const text = strip(composerText(findComposer()));
+   if (text) {
+     previousComposer = text;
+-    pendingBefore = new WeakSet(collectText().nodes);
++    const page = collectText();
++    pendingBefore = new WeakSet(page.nodes);
+     pendingKeys = collectBlockKeys();
++    // Пол нумерации снимается в момент нажатия: если ответ начнёт появляться раньше,
++    // чем страница поймает опустевшее поле, его блоки в пол не попадут.
++    pendingFloorId = maxBlockId(scanBlocks(page.text));
+     pendingHref = location.href;
+   }
+   for (const delay of [50, 300, 1000, 2500]) setTimeout(noteComposer, delay);
+diff --git a/web/agent/agent.src.js b/web/agent/agent.src.js
+index 83bed3c..2133022 100644
+--- a/web/agent/agent.src.js
++++ b/web/agent/agent.src.js
+@@ -412,6 +412,9 @@ let noblockPosted = false; // предупреждение «страница м
+ let truncatedPosted = false; // предупреждение «блок на странице оборван» уже отправлено
+ let lastTail = null; // последний текстовый узел страницы: вокруг него прижимается прокрутка
+ let sessionFloor = 0; // стартовый номер нумерации блоков текущей инструкции (от панели): ниже — прошлое
++let pendingFloorId = null; // пол нумерации, снятый в момент нажатия — до того, как ответ ИИ начал появляться
++let floorId = 0; // пол нумерации текущего ожидания: наибольший номер блока на странице в момент отправки
++let lastAcceptedId = 0; // наибольший номер блока, отданный панели в этом ожидании (Раунд 57: свежесть по номерам)
+ let genBusySeenAt = 0; // когда в последний раз видели занятость: генерация или неготовая кнопка-якорь
+ let anchorDone = false; // кнопка-якорь объявила ответ готовым в этом ожидании
+ let anchorCheckedAt = 0; // когда кнопку-якорь проверяли в последний раз (троттлинг проверки)
+@@ -459,12 +462,21 @@ function noteComposer() {
+       truncatedPosted = false;
+       genBusySeenAt = 0; // приметы занятости нового ожидания считаются заново
+       anchorDone = false;
++      // Свежесть по номерам (Раунд 57): пол — наибольший номер на странице в момент
++      // отправки, дальше новым считается только блок с номером больше предыдущего
++      // принятого. История чата не запоминается: старые блоки отсекает пол, а не
++      // снимки узлов и ключей. Повтор одинаковой реплики диалога снимается очисткой
++      // фильтра: структурно её отсекает пол (см. scanReply).
++      postedReplies.length = 0;
++      floorId = pendingFloorId !== null ? pendingFloorId : maxBlockId(scanBlocks(collectText().text));
++      lastAcceptedId = floorId;
+       chatBox = null;
+       chatBoxAt = 0;
+       userHoldsScroll = false;
+     }
+     pendingBefore = null;
+     pendingKeys = null;
++    pendingFloorId = null;
+     // Текст ушедшего сообщения прилагается: панель отличает свои отправки (инструкция,
+     // результат) от сообщения, набранного пользователем на странице вручную.
+     post({ t: 'sent', text: previousComposer.slice(0, 100000) });
+@@ -500,6 +512,18 @@ function markerGate(sealed, armed, since, nowMs, graceMs) {
+   return { deliver: false, grace: false };
+ }
+ 
++/** Решение тишины (onQuiet): sealed — конец ответа объявляется немедленно, hold —
++ * тишина держится в ожидании обязательного маркера. Раунд 57: якорь (anchorDone —
++ * кнопка покоя вернулась при пустом поле) объявляет готовность без маркера: раньше
++ * ветка sealed решалась только по маркеру, и каждый забытый моделью @@END(код) стоил
++ * удержания тишины до STALL_MS — «выполнило, но очень долго ждёт перед отправкой».
++ * Чистая функция: проверяется юнит-тестами из собранного бандла. */
++function quietSeal(markerSealed, anchorDone, endMarkRequired, stillMs, stallMs) {
++  const sealed = markerSealed === true || anchorDone === true;
++  const hold = !sealed && endMarkRequired === true && stillMs < stallMs;
++  return { sealed, hold };
++}
++
+ function scan() {
+   scanTimer = 0;
+   noteComposer();
+@@ -608,15 +632,32 @@ function scan() {
+       continue;
+     }
+     stableSince.delete(key);
++    // Свежесть по номеру команды (Раунд 57): блок новее последнего принятого, не ниже
++    // пола нумерации инструкции и — когда примета на месте — стоит ниже нашего
++    // сообщения. Порядок номеров заменяет помнение истории чата: пол хранится одним
++    // числом и сбрасывается при каждой отправке, накопления нет. Снимки узлов и ключей
++    // (isAfter) остаются только для блоков без номера: номер по инструкции обязателен,
++    // а без него порядок не определить.
++    const id = commandIdOf(block.json);
++    let posOk = anchorEnd < 0;
++    if (!posOk) {
++      const at = solidAt.get(block.start);
++      posOk = at !== undefined && at >= anchorEnd;
++    }
++    if (idFreshDue(id, lastAcceptedId, sessionFloor, posOk, armed) && fresh.length < 50) {
++      lastAcceptedId = id;
++      fresh.push({ text: block.json, n: 1, own: typed.has(looseKey(block.json)), after: true, grace: gate.grace });
++      continue;
++    }
+     const count = (counts.get(key) || 0) + 1;
+     counts.set(key, count);
+     if (count > (reported.get(key) || 0) && fresh.length < 50) {
+       reported.set(key, count);
+-      // Свежесть: обычный путь — позиция ниже приметы; путь якоря — снимок ключей и
+-      // нумерация инструкции (примета потеряна, но кнопка объявила готовность).
+-      const live = isAfter(block);
+-      const viaAnchor = !live && anchorAfter(block);
+-      fresh.push({ text: block.json, n: count, own: typed.has(looseKey(block.json)), after: live || viaAnchor, anchor: viaAnchor ? true : undefined, grace: gate.grace });
++      // Номер есть, но не новее пола — прошлое (перерисовка, история, повтор): панели
++      // уходит карточка «история», как и раньше. Номера нет — старый путь свежести:
++      // снимок узлов и ключей на момент отправки плюс позиция ниже приметы.
++      const live = Number.isInteger(id) ? false : isAfter(block);
++      fresh.push({ text: block.json, n: count, own: typed.has(looseKey(block.json)), after: live, grace: gate.grace });
+     }
+   }
+   if (fresh.length) post({ t: 'blocks', list: fresh });
+@@ -661,12 +702,14 @@ function noBlockDue(waiting, hasMark, stillMs, limitMs, posted) {
+   return waiting === true && !hasMark && stillMs >= limitMs && !posted;
+ }
+ 
+-/** Решение «блок на странице оборван»: ответа не ждём (разбор истории после перезагрузки
+- * или чтение разговора), «@@PC» на странице есть, но последний блок не закрыт, страница
+- * неподвижна дольше предела — живая печать страницу меняет, а закрытия в разметке не
+- * появится: сайт свернул или обрезал ответ. Чистая функция: проверяется юнит-тестами. */
+-function truncationDue(waiting, hasMark, lastComplete, stillMs, limitMs, posted) {
+-  return waiting === false && hasMark === true && lastComplete === false && stillMs >= limitMs && !posted;
++/** Решение «блок на странице оборван»: «@@PC» на странице есть, но последний блок не
++ * закрыт, страница неподвижна дольше предела — живая печать страницу меняет, а закрытия
++ * в разметке не появится: сайт свернул или обрезал ответ. Раньше диагноз относился только
++ * к разбору истории (ответа не ждём); с Раунда 57 — и к живому ожиданию: ждём ответа, блок
++ * начат и не закрыт, страница затихла — модель не пишет, сайт показать остаток не даёт.
++ * Чистая функция: проверяется юнит-тестами. */
++function truncationDue(hasMark, lastComplete, stillMs, limitMs, posted) {
++  return hasMark === true && lastComplete === false && stillMs >= limitMs && !posted;
+ }
+ 
+ /** Номер команды внутри JSON блока: поле «id» (число или строка-число). NaN — номера
+@@ -678,6 +721,30 @@ function commandIdOf(json) {
+   try { return Number(JSON.parse(match[1])); } catch { return NaN; }
+ }
+ 
++/** Решение «блок свежий по номеру» (Раунд 57): вооружены (ждём ответ), номер целый,
++ * больше последнего принятого, не ниже пола нумерации инструкции и — когда примета
++ * наша на месте (posOk) — блок стоит ниже нашего сообщения. Порядок номеров заменяет
++ * помнение истории чата: старые блоки отсекает пол, накопления состояния нет.
++ * Чистая функция: проверяется юнит-тестами из собранного бандла. */
++function idFreshDue(id, lastAccepted, sessionFloor, posOk, armed) {
++  return armed === true && Number.isInteger(id) && id > lastAccepted && anchorIdOk(id, sessionFloor) && posOk === true;
++}
++
++/** Наибольший номер команды среди завершённых блоков (см. scanBlocks) — пол нумерации
++ * на момент вызова: всё с номером не больше него — прошлое. Незавершённые блоки и блоки
++ * без номера не учитываются; блоков нет — 0. Один вызов вместо помнения всей истории:
++ * пол снимается в момент отправки (см. markTrigger) и хранится одним числом (Раунд 57).
++ * Чистая функция: проверяется юнит-тестами из собранного бандла. */
++function maxBlockId(blocks) {
++  let max = 0;
++  for (const block of Array.isArray(blocks) ? blocks : []) {
++    if (!block || !block.complete) continue;
++    const id = commandIdOf(block.json);
++    if (Number.isInteger(id) && id > max) max = id;
++  }
++  return max;
++}
++
+ /** Годен ли блок для приёма по якорю: стартовый номер текущей инструкции неизвестен
+  * (floor = 0) — решает снимок страницы на момент отправки; известен — блоки прошлых
+  * сессий (номер ниже стартового) не принимаются, как бы сайт ни переставил разговор
+@@ -733,20 +800,28 @@ function onQuiet() {
+   // приметы нашего последнего сообщения. Раньше поиск шёл по всей странице и находил
+   // @@END прошлого ответа (код один на всю инструкцию) — прошлый конец объявлял ответ
+   // готовым посреди генерации, и результаты уезжали в чат, пока модель ещё писала.
++  clearTimeout(quietTimer); // прямой вызов (якорь объявил покой) гасит отложенную тишину
++  quietTimer = 0;
+   let sealed = false;
+   if (sentAt && !responseSent && cfg.endMark) {
+     const page = collectText();
+     const endAt = lastMarkerLine(page.text, cfg.endMark, page.text.length, false);
+     const floor = endAt >= 0 ? responseFloor(page) : -1;
+     sealed = endAt >= 0 && floor >= 0 && strip(page.text.slice(0, endAt)).length >= floor;
+-    // Персональный маркер с кодом — договор с моделью из инструкции: раз своего маркера
+-    // нет, ответ ещё пишется, и тишина на паузе — не готовность (прежние «обрывки» не
+-    // показываем). Общий маркер @@END без кода — только ускоритель: модели, которой его
+-    // не заказывали, можно и не писать его, поэтому без маркера решают общие приметы
+-    // (генерация, пауза тишины) — как раньше. Исключение у персонального маркера одно —
+-    // неподвижность дольше STALL_MS: так долго размышление не молчит, ответ, видимо,
+-    // оборван без маркера — идём по общему пути ниже, панель увидит «обрывок».
+-    if (!sealed && cfg.endMarkRequired && Date.now() - lastActivityAt < STALL_MS) {
++  }
++  // Решение тишины — в quietSeal: якорь (anchorDone) объявляет готовность без маркера,
++  // обязательный маркер держит паузу только до застоя. Персональный маркер с кодом —
++  // договор с моделью из инструкции: раз своего маркера нет и якорь не судит, ответ
++  // ещё пишется, и тишина на паузе — не готовность (прежние «обрывки» не показываем).
++  // Общий маркер @@END без кода — только ускоритель: модели, которой его не заказывали,
++  // можно и не писать его, поэтому без маркера решают общие приметы (генерация, пауза
++  // тишины). Исключение у персонального маркера одно — неподвижность дольше STALL_MS:
++  // так долго размышление не молчит, ответ, видимо, оборван без маркера — идём по
++  // общему пути ниже, панель увидит «обрывок».
++  if (sentAt && !responseSent) {
++    const decision = quietSeal(sealed, anchorDone, cfg.endMarkRequired, Date.now() - lastActivityAt, STALL_MS);
++    sealed = decision.sealed;
++    if (decision.hold) {
+       quietTimer = setTimeout(onQuiet, cfg.quietMs);
+       return;
+     }
+@@ -799,12 +874,17 @@ function onQuiet() {
+   if (sentAt && !responseSent) {
+     // Ответ — только то, что стоит между маркерами: ищем снизу вверх, последний
+     // '@@END' на странице, а перед ним ближайший '@@REPLY' (см. scanReply). Пара без
+-    // закрытия (модель ещё печатает) и прошлая, уже отправленная реплика отсеиваются
+-    // — тогда тишина просто ждёт дальше. Мусор со страницы вместо ответа не
+-    // отправляется никогда. Диалог моделей приходит к этому и через sealed-путь:
+-    // его '@@END' без кода — тот же сигнал готовности.
++    // закрытия (модель ещё печатает) отсеивается — тогда тишина просто ждёт дальше.
++    // Пара ВЫШЕ приметы нашего сообщения (floor) — прошлая реплика: без этой проверки
++    // сразу после отправки старая пара уходила бы как ответ на новое сообщение (Раунд
++    // 57: замена фильтра повторов по содержимому — он одинаковые подряд реплики
++    // отбрасывал навсегда). Примета не найдена — ответ не ищем вовсе: без неё свежесть
++    // не определить, а старая пара за новую не выдастся. Мусор со страницы вместо
++    // ответа не отправляется никогда. Диалог моделей приходит к этому и через
++    // sealed-путь: его '@@END' без кода — тот же сигнал готовности.
+     const pageText = collectText().text;
+-    const reply = scanReply(pageText);
++    const floor = responseFloor({ text: pageText });
++    const reply = floor >= 0 ? scanReply(pageText, floor) : '';
+     const key = reply ? blockKey(reply) : '';
+     if (reply && !postedReplies.includes(key)) {
+       postedReplies.push(key);
+@@ -816,14 +896,19 @@ function onQuiet() {
+ }
+ 
+ // Позиция последнего вхождения маркера до предела, стоящего в начале строки
+-// (перед ним — только пустые знаки и оформление вроде ** или >). Для маркера начала
+-// реплики (tail = true) текст после маркера в той же строке разрешён — это начало
+-// реплики («@@REPLY Привет»); для закрывающего маркера после него — только пустые
+-// знаки и оформление. Маркеры посреди строки (наша строка-инструкция «… — @@REPLY,
+-// последняя — @@END. …») так не выглядят и потому автоматически пропускаются.
++// (перед ним — только пустые знаки, оформление вроде ** или > и знаки препинания).
++// Для маркера начала реплики (tail = true) текст после маркера в той же строке разрешён
++// — это начало реплики («@@REPLY Привет»); для закрывающего маркера после него — только
++// пустые знаки, оформление и знаки препинания. Маркеры посреди строки (наша строка-
++// инструкция «… — @@REPLY, последняя — @@END. …») так не выглядят и потому
++// автоматически пропускаются.
+ // Пустые знаки — \s, а не [ \t]: сайты вставляют после маркера неразрывный пробел
+ // (Gemini ставит &nbsp; сразу за @@END, и с классом [ \t] маркер не узнавался — приём
+-// ответа стоял до перезагрузки вкладки). -1 — не найдено.
++// ответа стоял до перезагрузки вкладки). Раунд 57: в класс добавлены знаки
++// препинания и нулевой пробел — модели ставят после закрывающей скобки точку, скобку,
++// тире или многоточие, и раньше такой маркер не узнавался: команда ждала конец ответа
++// до застоя, диалог — до таймаута. Буквы в класс не входят: строка-инструкция и цитаты
++// маркера по-прежнему концом ответа не считаются. -1 — не найдено.
+ function lastMarkerLine(text, marker, limit, tail) {
+   for (;;) {
+     const at = text.lastIndexOf(marker, limit - 1);
+@@ -831,8 +916,8 @@ function lastMarkerLine(text, marker, limit, tail) {
+     const lineStart = text.lastIndexOf('\n', at) + 1;
+     const lineEndAt = text.indexOf('\n', at);
+     const line = text.slice(lineStart, lineEndAt < 0 ? text.length : lineEndAt);
+-    if (/^[\s>*_`~#-]*$/.test(line.slice(0, at - lineStart))
+-      && (tail || /^[\s>*_`~#-]*$/.test(line.slice(at - lineStart + marker.length)))) return at;
++    if (/^[\s\u200b>*_`~#.,…:;!?«»"'()\[\]{}—–-]*$/.test(line.slice(0, at - lineStart))
++      && (tail || /^[\s\u200b>*_`~#.,…:;!?«»"'()\[\]{}—–-]*$/.test(line.slice(at - lineStart + marker.length)))) return at;
+     limit = at;
+     if (!limit) return -1; // маркер стоит в самом начале текста и строкой не признан — раньше искать нечего
+   }
+@@ -840,18 +925,24 @@ function lastMarkerLine(text, marker, limit, tail) {
+ 
+ // Ответ — текст между маркерами, ищем снизу вверх: последний '@@END' на своей строке,
+ // а перед ним ближайший '@@REPLY' в начале строки. Всё между ними — реплика, сами
+-// маркеры не входят. Никаких зон и идентификации сообщений не нужно: строка-инструкция
+-// лежит выше последней пары и на своих строках маркеров не имеет, поэтому в интервал
+-// не попадает; прошлая реплика тоже «ниже» её не оказывается — она выше и отсеивается
+-// фильтром повторов в onQuiet. Пока модель печатает, закрывающего '@@END' после её
+-// '@@REPLY' ещё нет, и функция возвращает прошлую (уже отправленную) пару или пусто —
+-// то есть «ждать». Текст после маркера в той же строке — начало реплики: модели часто
+-// пишут «@@REPLY Привет».
+-function scanReply(text) {
++// маркеры не входят. Строка-инструкция лежит выше последней пары и на своих строках
++// маркеров не имеет, поэтому в интервал не попадает.
++// floor — позиция конца нашего последнего сообщения в сплошном тексте (см.
++// responseFloor): пара, заканчивающаяся выше приметы, — прошлая реплика, а не ответ на
++// это сообщение; так структурно отсекается и старая пара сразу после отправки (модель
++// ещё не ответила), и повтор одинаковой реплики (Раунд 57: фильтр postedReplies по
++// содержимому пары одинаковые подряд реплики отбрасывал навсегда). floor < 0 или не
++// передан — фильтр выключен, решает только фильтр повторов в onQuiet. Пока модель
++// печатает, закрывающего '@@END' после её '@@REPLY' ещё нет, и функция возвращает
++// пустоту — то есть «ждать». Текст после маркера в той же строке — начало реплики:
++// модели часто пишут «@@REPLY Привет».
++function scanReply(text, floor) {
++  const limit = Number.isFinite(floor) ? floor : -1;
+   let probe = text.length;
+   for (;;) {
+     const endAt = lastMarkerLine(text, '@@END', probe, false);
+     if (endAt < 0) return '';
++    if (limit >= 0 && text.slice(0, endAt).replace(/[\s\u00a0\u200b\ufeff]+/g, '').length < limit) return '';
+     const at = lastMarkerLine(text, '@@REPLY', endAt, true);
+     if (at < 0) return '';
+     const lineStart = text.lastIndexOf('\n', at) + 1;
+@@ -927,7 +1018,7 @@ function scheduleEndCheck() {
+ // перехватывается: судья только смотрит на страницу.
+ 
+ // Слова, по которым кнопка НЕ судит о состоянии покоя: инструменты и генерация.
+-const NOT_JUDGE_WORDS = /attach|upload|file|plus|emoji|image|camera|search|menu|setting|model|tool|прикреп|файл|поиск|настрой|меню|инструм|картин|камер|stop|cancel|останов|прервать|стоп|отмен/i;
++const NOT_JUDGE_WORDS = /attach|upload|file|plus|emoji|image|camera|search|menu|setting|model|tool|прикреп|файл|поиск|настрой|меню|инструм|картин|камер|stop|cancel|останов|прервать|стоп|отмен|停止|生成|stoppen|anhalten|detener|arrêter/i;
+ // Слова кнопок состояния покоя: они усиливают кандидата (микрофон, отправка).
+ const JUDGE_IDLE_WORDS = /mic|voice|dictat|record|send|submit|отправ|голос|микрофон|дикт|запис|послат/i;
+ 
+@@ -994,16 +1085,6 @@ function anchorProbe() {
+   return composer ? composerJudge(composer) : { ready: null, dormant: null };
+ }
+ 
+-/** Свежесть блока по якорю: текста блока не было на странице в момент отправки
+- * (снимок ключей) и номер команды не ниже стартового номера текущей инструкции.
+- * Работает, когда текстовая примета потеряна: сайт переформатировал или свернул
+- * наше сообщение, и «выше или ниже приметы» определить нельзя. */
+-function anchorAfter(block) {
+-  if (!anchorDone) return false;
+-  if (beforeSendKeys.size && beforeSendKeys.has(looseKey(block.json))) return false;
+-  return anchorIdOk(commandIdOf(block.json), sessionFloor);
+-}
+-
+ function checkAnchorReception() {
+   const now = Date.now();
+   if (!sentAt || responseSent || anchorDone) return;
+@@ -1019,6 +1100,10 @@ function checkAnchorReception() {
+   if (anchorAcceptDue(sentAt > 0 && !responseSent, true, true, anchorDone)) {
+     anchorDone = true;
+     scan(); // разбор страницы немедленно: ответ получен, сайт ждёт ввода
++    // Тишина тоже сразу (Раунд 57): якорь — главный сигнал готовности, sealed-ветка
++    // onQuiet его признаёт, и результат уходит в чат, не дожидаясь ни маркера конца
++    // (модель его часто забывает), ни девяноста секунд застоя.
++    onQuiet();
+   }
+ }
+ 
+@@ -1177,8 +1262,8 @@ const OPS = {
+       // по делу и без него, и ложная примета навсегда задерживала бы тишину.
+       const attrs = [root.getAttribute('aria-label'), root.getAttribute('title'), root.getAttribute('data-testid')].join(' ').slice(0, 300).toLowerCase();
+       const label = `${attrs} ${(root.textContent || '').slice(0, 300).toLowerCase()}`;
+-      if (/stop generating|stop response|stop streaming|остановить генерац|остановить ответ|прекратить генерац|cancel response/.test(label)) return { generating: true };
+-      if (/\bstop\b|остановить|прервать|стоп/.test(attrs)) return { generating: true };
++      if (/stop generating|stop response|stop streaming|остановить генерац|остановить ответ|прекратить генерац|cancel response|停止生成|生成を停止|detener respuesta|arrêter la réponse|stoppen|anhalten/.test(label)) return { generating: true };
++      if (/\bstop\b|остановить|прервать|стоп|停止|中断/.test(attrs)) return { generating: true };
+     }
+     return { generating: false };
+   },
+@@ -1298,11 +1383,16 @@ const OPS = {
+     truncatedPosted = false;
+     genBusySeenAt = 0; // приметы занятости нового ожидания считаются заново
+     anchorDone = false;
++    // Пол нумерации и очистка фильтра реплик — как в noteComposer (Раунд 57).
++    postedReplies.length = 0;
++    floorId = pendingFloorId !== null ? pendingFloorId : maxBlockId(scanBlocks(collectText().text));
++    lastAcceptedId = floorId;
+     chatBox = null;
+     chatBoxAt = 0;
+     userHoldsScroll = false;
+     pendingBefore = null;
+     pendingKeys = null;
++    pendingFloorId = null;
+     if (Number.isFinite(message.startId) && message.startId > 0) sessionFloor = Math.round(message.startId);
+     return { ok: true, armed: true };
+   },
+@@ -1634,9 +1724,10 @@ function heartbeat() {
+       noblockPosted = true;
+       post({ t: 'noblock', href: location.href.slice(0, 300) });
+     }
+-  } else {
+-    checkTruncation(text, stillMs);
+   }
++  // Оборванный блок осматривается и при ожидании, и без него: свёрнутый сайтом ответ
++  // одинаково невиден в живом обмене и в истории после перезагрузки (Раунд 57).
++  checkTruncation(text, stillMs);
+   heartbeatTimer = setTimeout(heartbeat, 2000);
+ }
+ 
+@@ -1654,7 +1745,7 @@ function checkTruncation(text, stillMs) {
+     truncatedPosted = false;
+     return;
+   }
+-  if (!truncationDue(sentAt > 0, true, Boolean(last && !last.complete), stillMs, DIAGNOSIS_STILL_MS, truncatedPosted)) return;
++  if (!truncationDue(true, Boolean(last && !last.complete), stillMs, DIAGNOSIS_STILL_MS, truncatedPosted)) return;
+   truncatedPosted = true;
+   post({ t: 'truncated', partial: String((last && last.json) || '').slice(0, 200) });
+ }
+@@ -1708,8 +1799,12 @@ function markTrigger() {
+   const text = strip(composerText(findComposer()));
+   if (text) {
+     previousComposer = text;
+-    pendingBefore = new WeakSet(collectText().nodes);
++    const page = collectText();
++    pendingBefore = new WeakSet(page.nodes);
+     pendingKeys = collectBlockKeys();
++    // Пол нумерации снимается в момент нажатия: если ответ начнёт появляться раньше,
++    // чем страница поймает опустевшее поле, его блоки в пол не попадут.
++    pendingFloorId = maxBlockId(scanBlocks(page.text));
+     pendingHref = location.href;
+   }
+   for (const delay of [50, 300, 1000, 2500]) setTimeout(noteComposer, delay);
+diff --git a/web/shared/engine.js b/web/shared/engine.js
+index 542e84e..47dfd7a 100644
+--- a/web/shared/engine.js
++++ b/web/shared/engine.js
+@@ -372,7 +372,11 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
+     if ((pageKeys.get(key) ?? 0) >= occurrence) return;
+     pageKeys.set(key, occurrence);
+ 
+-    const armed = armedAt > 0 && now() - armedAt <= ARM_TTL;
++    // Вооружение без срока (Раунд 57): свежесть решает страница по номерам команд —
++    // пол нумерации снимается при каждой отправке, старые блоки он отсекает сам.
++    // Двадцатиминутный срок превращал долгий ответ (размышление, длинная генерация)
++    // в «историю»: блок приходил, но не выполнялся — «рукочат ответ не видит».
++    const armed = armedAt > 0;
+     // Свежесть: обычный путь — «после приметы» (after); путь якоря — страница объявила
+     // готовность кнопкой отправки, примета потеряна, а свежесть подтвердили снимок
+     // страницы и нумерация инструкции (Раунд 52).

@@ -1157,7 +1157,7 @@ test('предел автоматических ходов: дальше бло�
   }
 });
 
-test('состояние «ждём ответа ИИ» кончается: перезагрузка страницы и 20 минут', async () => {
+test('состояние «ждём ответа ИИ» кончается перезагрузкой; долгий ответ историей не становится (Раунд 57)', async () => {
   const t = await createRig({ mode: 'auto' });
   try {
     t.chat.userSends();
@@ -1166,11 +1166,15 @@ test('состояние «ждём ответа ИИ» кончается: пе
     await settle();
     assert.equal(t.entry(1).status, 'history', 'после перезагрузки всё на странице — старое');
     t.chat.userSends();
-    await t.clock.advance(21 * 60 * 1000);
+    // Двадцатиминутный срок свежести убран: свежесть решает страница по номерам команд,
+    // пол снимается при отправке. Ответ, пришедший через сорок минут (долгое
+    // размышление, длинная генерация), — ответ на наше сообщение, а не история.
+    await t.clock.advance(40 * 60 * 1000);
     t.chat.blocks(block(2, [['fs.write', 'b.txt', '1']]));
     await settle();
-    assert.equal(t.entry(2).status, 'history');
-    assert.equal(existsSync(file(t, 'a.txt')) || existsSync(file(t, 'b.txt')), false);
+    assert.equal(t.entry(2).status, 'done', 'долгий ответ выполняется, а не помечается историей');
+    assert.equal(existsSync(file(t, 'a.txt')), false, 'блок до перезагрузки не выполнялся');
+    assert.equal(existsSync(file(t, 'b.txt')), true);
   } finally {
     t.cleanup();
   }

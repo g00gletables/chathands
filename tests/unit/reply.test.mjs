@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { scanBlocks } from '../../web/shared/blocks.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const bundle = readFileSync(join(ROOT, 'web', 'agent', 'agent.bundle.js'), 'utf8');
@@ -34,11 +35,11 @@ function extractFn(name) {
   return source;
 }
 
-const names = ['hashText', 'blockKey', 'lastMarkerLine', 'scanReply', 'markerGate', 'noBlockDue', 'truncationDue', 'commandIdOf', 'anchorIdOk', 'anchorAcceptDue'];
+const names = ['hashText', 'blockKey', 'lastMarkerLine', 'scanReply', 'markerGate', 'quietSeal', 'noBlockDue', 'truncationDue', 'commandIdOf', 'maxBlockId', 'idFreshDue', 'anchorIdOk', 'anchorAcceptDue'];
 const fn = new Function(
-  `${names.map(extractFn).join('\n')}; return { ${names.join(', ')} };`,
+  `const PC_MARK = '@@PC';\n${names.map(extractFn).join('\n')}; return { ${names.join(', ')} };`,
 )();
-const { lastMarkerLine, scanReply, blockKey, markerGate, noBlockDue, truncationDue, commandIdOf, anchorIdOk, anchorAcceptDue } = fn;
+const { lastMarkerLine, scanReply, blockKey, markerGate, quietSeal, noBlockDue, truncationDue, commandIdOf, maxBlockId, idFreshDue, anchorIdOk, anchorAcceptDue } = fn;
 
 const promptFull = [
   'ChatHands ведёт между тобой и второй моделью последовательный диалог. Это обычное сообщение, не команда для компьютера.',
@@ -135,13 +136,66 @@ test('noBlockDue: молчание без блоков признаётся то
   assert.equal(noBlockDue(true, false, 90000, 90000, true), false, 'уже предупреждено — не повторяем');
 });
 
-test('truncationDue: оборванный блок признаётся у не ждущего, с отметкой, без закрытия и после срока', () => {
-  assert.equal(truncationDue(false, true, false, 12000, 12000, false), true);
-  assert.equal(truncationDue(false, true, false, 11000, 12000, false), false, 'страница живая — модель может печатать');
-  assert.equal(truncationDue(false, true, true, 12000, 12000, false), false, 'последний блок закрыт — обрыва нет');
-  assert.equal(truncationDue(true, true, false, 12000, 12000, false), false, 'ждём ответ: обрыв покажет плашка тишины, не это');
-  assert.equal(truncationDue(false, false, false, 12000, 12000, false), false, 'блоков на странице нет');
-  assert.equal(truncationDue(false, true, false, 12000, 12000, true), false, 'уже предупреждено — не повторяем');
+test('truncationDue: оборванный блок признаётся и при ожидании, и без него — с отметкой, без закрытия и после срока', () => {
+  assert.equal(truncationDue(true, false, 12000, 12000, false), true, 'ждём ответ: свёрнутый сайт блок тоже диагностируется (Раунд 57)');
+  assert.equal(truncationDue(true, false, 11000, 12000, false), false, 'страница живая — модель может печатать');
+  assert.equal(truncationDue(true, true, 12000, 12000, false), false, 'последний блок закрыт — обрыва нет');
+  assert.equal(truncationDue(false, false, 12000, 12000, false), false, 'блоков на странице нет');
+  assert.equal(truncationDue(true, false, 12000, 12000, true), false, 'уже предупреждено — не повторяем');
+});
+
+test('quietSeal: якорь объявляет готовность без маркера; обязательный маркер держит тишину только до застоя', () => {
+  assert.deepEqual(quietSeal(false, true, true, 1000, 90000), { sealed: true, hold: false }, 'якорь — конец ответа, маркер не обязателен (Раунд 57)');
+  assert.deepEqual(quietSeal(true, false, true, 1000, 90000), { sealed: true, hold: false }, 'маркер найден — сразу');
+  assert.deepEqual(quietSeal(true, true, true, 1000, 90000), { sealed: true, hold: false }, 'оба сигнала');
+  assert.deepEqual(quietSeal(false, false, true, 1000, 90000), { sealed: false, hold: true }, 'нет маркера и якоря — тишина на паузе');
+  assert.deepEqual(quietSeal(false, false, true, 90000, 90000), { sealed: false, hold: false }, 'застой отпускает паузу');
+  assert.deepEqual(quietSeal(false, false, false, 1000, 90000), { sealed: false, hold: false }, 'без обязательного маркера паузы нет');
+});
+
+test('idFreshDue: свежесть по номеру — вооружен, номер больше предыдущего и не ниже пола', () => {
+  assert.equal(idFreshDue(1001, 1000, 1000, true, true), true, 'следующий номер — свежий');
+  assert.equal(idFreshDue(1001, 1001, 1000, true, true), false, 'номер не больше предыдущего — прошлое');
+  assert.equal(idFreshDue(1000, 0, 1000, true, true), true, 'ровно стартовый номер — свежий');
+  assert.equal(idFreshDue(999, 0, 1000, true, true), false, 'ниже пола инструкции — прошлые сессии');
+  assert.equal(idFreshDue(1001, 1000, 1000, false, true), false, 'примета на месте, блок выше нашего сообщения');
+  assert.equal(idFreshDue(1001, 1000, 1000, true, false), false, 'не вооружены — ответа не ждём');
+  assert.equal(idFreshDue(NaN, 1000, 0, true, true), false, 'номера нет — решает старый путь');
+  assert.equal(idFreshDue(1001, 1000, 0, true, true), true, 'пол инструкции неизвестен — решает порядок');
+});
+
+test('maxBlockId: наибольший номер среди завершённых блоков — пол нумерации страницы', () => {
+  assert.equal(maxBlockId(scanBlocks('обычный текст без блоков')), 0, 'блоков нет — пол ноль');
+  assert.equal(maxBlockId(scanBlocks('@@PC {"id":1001,"steps":[]} и @@PC {"id":1005,"steps":[]}')), 1005, 'берётся наибольший');
+  assert.equal(maxBlockId(scanBlocks('@@PC {"id":"1003","steps":[]}')), 1003, 'строковый номер тоже годен');
+  assert.equal(maxBlockId(scanBlocks('@@PC {"id":1009,"steps":[')), 0, 'незавершённый блок не учитывается');
+  assert.equal(maxBlockId(scanBlocks('@@PC {"steps":[]}')), 0, 'блок без номера не учитывается');
+  assert.equal(maxBlockId(scanBlocks('@@PC-RESULT {"id":5000,"ok":true}')), 0, 'результат — не блок');
+  assert.equal(maxBlockId(null), 0, 'пустой ввод');
+  assert.equal(maxBlockId([{ complete: true, json: '{"id":7,"steps":[]}' }]), 7, 'принимает готовые блоки напрямую');
+});
+
+test('lastMarkerLine: знаки после закрывающей скобки и перед маркером не мешают; буквы мешают', () => {
+  const dotted = 'Ответ готов.\n@@END(0f3737).\n';
+  assert.ok(lastMarkerLine(dotted, '@@END(0f3737)', dotted.length, false) >= 0, 'точка после скобки');
+  const dash = '— @@END(0f3737)\n';
+  assert.ok(lastMarkerLine(dash, '@@END(0f3737)', dash.length, false) >= 0, 'тире перед маркером');
+  const quoted = '«@@END(0f3737)»\n';
+  assert.ok(lastMarkerLine(quoted, '@@END(0f3737)', quoted.length, false) >= 0, 'кавычки вокруг маркера');
+  const ellipsis = '…@@END(0f3737)…\n';
+  assert.ok(lastMarkerLine(ellipsis, '@@END(0f3737)', ellipsis.length, false) >= 0, 'многоточие по краям');
+  const letters = 'Готово @@END(0f3737) жди дальше\n';
+  assert.equal(lastMarkerLine(letters, '@@END(0f3737)', letters.length, false), -1, 'буквы после маркера — не конец ответа');
+});
+
+test('scanReply с полом: пара выше нашей приметы — не ответ, ниже — ответ; без пола решает фильтр повторов', () => {
+  const page = `${marker(reply1)}\n\nнаше сообщение\n\n${marker('Новая реплика')}`;
+  const secondAt = page.lastIndexOf('@@REPLY');
+  const floor = page.slice(0, secondAt).replace(/[\s\u00a0\u200b\ufeff]+/g, '').length;
+  assert.equal(scanReply(page, floor), 'Новая реплика', 'пара ниже пола — ответ на это сообщение');
+  assert.equal(scanReply(page, floor + 10000), '', 'пол за последней парой — ответа ещё нет, старая пара не уходит');
+  assert.equal(scanReply(page), 'Новая реплика', 'без пола — как раньше, решает фильтр повторов в onQuiet');
+  assert.equal(scanReply(page, -1), 'Новая реплика', 'отрицательный пол — фильтр выключен');
 });
 
 test('commandIdOf: номер команды извлекается из JSON блока, отсутствует или не число — NaN', () => {
