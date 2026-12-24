@@ -213,7 +213,7 @@ export function createFakeHost(options = {}) {
   }
 
   const core = {
-    hello: () => ['0.2.77', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
+    hello: () => ['0.2.78', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
     'ws.choose'() {
       if (!state.pick) throw new HandsError('cancelled', 'папка не выбрана');
       if (!/^[a-z]:\\[^\\]/i.test(state.pick) || /^[a-z]:\\(windows|program files|users)(\\|$)/i.test(state.pick)) throw new HandsError('bad_root', 'системная папка рабочей папкой быть не может');

@@ -1,0 +1,380 @@
+diff --git a/PATCHES.md b/PATCHES.md
+index 0c4c9cb..1398ef1 100644
+--- a/PATCHES.md
++++ b/PATCHES.md
+@@ -2405,3 +2405,54 @@ tests/vectors/host-contract.tsv, README.md, docs/TZ.md).
+ 
+ **Версия.** 0.2.77 (package.json, src/core.ahk, tests/fake-host.mjs,
+ tests/vectors/host-contract.tsv, README.md, docs/TZ.md).
++
++## Раунд 55 — судят видимые элементы: вечный покой якоря не держит отправку, Monaco-пробелы (0.2.78)
++
++**Напасть.** Боевые тесты 0.2.77 на обновлённом Qwen. Первый симптом: «получает от ИИ
++команду и выполняет быстро, а вот отправка очень долгая… в какой-то момент рукочат опять
++перестаёт реагировать на сообщения от Qwen». В дампах пользователь показал два элемента.
++Ответ ИИ — команда `@@PC {…}` отрендерена в блоке кода Monaco-редактором, где КАЖДЫЙ
++пробел стоит неразрывным (`@@PC\u00a0{`, `nvidia-smi\u00a0--query-gpu`): парсер блоков
++такой текст разбирает (сканер пропускает неразрывные после метки — Раунд 52), но сама
++КОМАНДА исполняется битой — для командной строки `nvidia-smi\xa0--query-gpu=…` один
++неразрывный токен. Поле ввода — кнопка «Отправить» (`aria-label="Отправить"`) при пустом
++поле ПОСТОЯННО неактивна (`disabled`), а рядом с живым полем стоит невидимая копия
++контейнера (`chat-message-input-fixed`, `display:none`). Вывод пользователя — «нужно
++наверно искать именно видимые элементы, а не все встроенные в страницу… может быть не
++достаточно якорей?» — оказался точным диагнозом двух механических дефектов.
++
++**Дефект 1 — судьи смотрели на первый матч по порядку документа.** `anchorProbe`,
++`OPS.anchorReady` и ветка `cfg.sendSel` в `findSendButton` брали `queryAll(sel)[0]` без
++предпочтения видимых. На сайтах со скрытыми дубликатами разметки первый матч — часто
++невидимая копия: она вечно «неактивна», и якорь объявлялся занятым/скрытым, когда живая
++кнопка на месте. (`web/agent/agent.src.js`) Новый `pickVisible(sel)` — первый ВИДИМЫЙ
++матч; судьи переведены на него. В `OPS.anchorReady` вердикт «скрыт» ставится только
++когда матчи есть, а видимых нет; «нет на странице» — когда матчей нет вовсе.
++
++**Дефект 2 — вечно неактивный якорь.** У нового Qwen кнопка «отправить» при пустом поле
++неактивна ВСЕГДА: привязанный якорь физически не может сигнализировать о покое, и
++(`anchorProbe`) возвращал «занят» бесконечно — приём по якорю на Qwen стоял мёртвым
++грузом, хотя готовый в покое микрофон («Voice Input») был рядом. Теперь (`anchorProbe`)
++видимая, но неактивная кнопка-якорь при пустом поле — не приговор: приметы генерации к
++этому моменту уже проверены и молчат, поэтому решает судья у поля (`composerJudge`):
++готовая кнопка покоя (микрофон) — покой, и приём идёт по якорному пути; готовой кнопки
++нет — занятость. (`web/shared/chatlink.js`) Вторая половина симптома: каждая доставка
++без `sealed` платила `ANCHOR_GRACE_MS` (15 с) заново — «отправка очень долгая». Введена
++память `anchorRestDormant` в фабрике связи: якорь, однажды простоявший весь запас
++неактивным без примет генерации, больше не держит доставку до конца сессии панели;
++якорь снова активен — память снимается. Запас платится один раз, дальнейшие отправки
++идут сразу по общим приметам.
++
++**Monaco-пробелы.** (`web/agent/agent.src.js`, `collectText`) Неразрывный пробел
++(`\u00a0`) при сборе текста страницы заменяется обычным: команды из блоков кода
++(Qwen/ChatGPT рендерят код редакторами) исполняются с правильными пробелами, а не
++битыми. Нулевой пробел (`\u200b`) не трогается: им обезвреживается метка блока в
++наших результатах (`seal`), и убирать его нельзя — иначе собственный результат на
++странице стал бы блоком.
++
++**Тесты.** Все 178 модульных сценариев зелёные; бандл пересобран, статическая проверка
++проходит. Новая логика судьи и памяти покоя живёт в DOM и в замыкании доставки —
++покрывается браузерными сценариями, которые по-прежнему ждут Chromium.
++
++**Версия.** 0.2.78 (package.json, src/core.ahk, tests/fake-host.mjs,
++tests/vectors/host-contract.tsv, README.md, docs/TZ.md).
+diff --git a/README.md b/README.md
+index 3544b0d..49c50f4 100644
+--- a/README.md
++++ b/README.md
+@@ -12,7 +12,7 @@ Windows и сам отправляет результат обратно в ча
+ > исходный код. Для человека порядок тот же: сначала «Как это устроено» и «Что это даёт»,
+ > затем установка и практика, в конце — проверка и разработка.
+ 
+-Версия 0.2.77. Логика покрыта автотестами (178 модульных сценария и 32 сценария в
++Версия 0.2.78. Логика покрыта автотестами (178 модульных сценария и 32 сценария в
+ настоящем браузере проходят), окно с
+ настоящим WebView2 проверено в работе. Полное описание требований — в
+ [docs/TZ.md](docs/TZ.md); о том, что проверено и что нет, — в разделе
+diff --git a/docs/TZ.md b/docs/TZ.md
+index e9fe586..2464973 100644
+--- a/docs/TZ.md
++++ b/docs/TZ.md
+@@ -1,6 +1,6 @@
+ # ChatHands — техническое задание
+ 
+-Версия документа соответствует ChatHands 0.2.77. Документ описывает, что инструмент должен
++Версия документа соответствует ChatHands 0.2.78. Документ описывает, что инструмент должен
+ делать и каким правилам подчиняться. Состояние реализации и проверки каждого раздела — в
+ [разделе 11](#11-проверка-и-приёмка) и в `README.md`.
+ 
+diff --git a/package.json b/package.json
+index 736f4ed..65c64ad 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "chathands",
+-  "version": "0.2.77",
++  "version": "0.2.78",
+   "private": true,
+   "description": "ChatHands — «руки» для ИИ в обычном веб-чате: окно на AutoHotkey v2 и WebView2 выполняет команды ИИ в выбранной папке Windows",
+   "type": "module",
+diff --git a/src/core.ahk b/src/core.ahk
+index 65c65b0..3bdf5ab 100644
+--- a/src/core.ahk
++++ b/src/core.ahk
+@@ -315,7 +315,7 @@ class HandsText {
+ 
+ ; ───────────────────────── ядро ─────────────────────────
+ class HandsCore {
+-    static Version := '0.2.77'
++    static Version := '0.2.78'
+ 
+     ; Типы файлов, которые команда open открывает без включённого запуска программ.
+     static SafeOpenTypes := HandsCore.MakeSet('txt md log csv tsv json xml yaml yml ini pdf png jpg jpeg gif bmp webp docx xlsx pptx rtf odt ods odp html htm')
+diff --git a/tests/fake-host.mjs b/tests/fake-host.mjs
+index a9be63e..d1c18e1 100644
+--- a/tests/fake-host.mjs
++++ b/tests/fake-host.mjs
+@@ -213,7 +213,7 @@ export function createFakeHost(options = {}) {
+   }
+ 
+   const core = {
+-    hello: () => ['0.2.77', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
++    hello: () => ['0.2.78', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
+     'ws.choose'() {
+       if (!state.pick) throw new HandsError('cancelled', 'папка не выбрана');
+       if (!/^[a-z]:\\[^\\]/i.test(state.pick) || /^[a-z]:\\(windows|program files|users)(\\|$)/i.test(state.pick)) throw new HandsError('bad_root', 'системная папка рабочей папкой быть не может');
+diff --git a/tests/vectors/host-contract.tsv b/tests/vectors/host-contract.tsv
+index b20f84c..b6538ac 100644
+--- a/tests/vectors/host-contract.tsv
++++ b/tests/vectors/host-contract.tsv
+@@ -90,7 +90,7 @@ store.append	settings	x	=>	err	bad_args
+ store.set	journal	x	=>	err	bad_args
+ 
+ # запуск программ: выключен, пока пользователь не включит его в окне Windows
+-hello	=>	ok	0.2.77	*	*	*	deny	*	0	*	0
++hello	=>	ok	0.2.78	*	*	*	deny	*	0	*	0
+ cfg.runPolicy	=>	ok	deny	0
+ proc.run	echo 1	=>	err	run_disabled
+ fs.write	tool.exe	MZ	=>	ok	2	0	utf-8
+diff --git a/web/agent/agent.bundle.js b/web/agent/agent.bundle.js
+index dd15c7f..fe0ae49 100644
+--- a/web/agent/agent.bundle.js
++++ b/web/agent/agent.bundle.js
+@@ -211,10 +211,17 @@ function collectText() {
+     parts.push(text);
+     length += text.length;
+   };
++  // Неразрывный пробел — обычный пробел для всего, что мы читаем со страницы. Редакторы
++  // кода (у Qwen команда приходит в блоке кода и рендерится Monaco-редактором) рисуют
++  // КАЖДЫЙ пробел неразрывным: без этой замены команда из блока кода исполняется битой
++  // («nvidia-smi\xa0--query-gpu» — для командной строки это один неразрывный токен),
++  // а не «не находится» — парсер блоков такой текст разбирает, и в чат уезжает
++  // ошибочный результат вместо результата команды.
++  const plain = (value) => String(value).replace(/\u00a0/g, ' ');
+   const walk = (parent) => {
+     for (let child = parent.firstChild; child; child = child.nextSibling) {
+       if (child.nodeType === 3) {
+-        push(child.nodeValue, child);
++        push(plain(child.nodeValue), child);
+         continue;
+       }
+       if (child.nodeType !== 1) continue;
+@@ -286,6 +293,18 @@ function queryAll(selector, root, out) {
+   return out;
+ }
+ 
++/** Первый ВИДИМЫЙ элемент по селектору. Сайты держат в разметке скрытые дубликаты
++ * (у обновлённого Qwen рядом с живым полем стоит невидимая копия контейнера ввода
++ * с display:none), и первый матч по порядку документа — часто именно дубликат: судить
++ * о состоянии страницы по невидимой копии нельзя, она вечно «неактивна». Если видимых
++ * нет, а матчи есть — возвращается null: у судьи свой ответ «скрыт». */
++function pickVisible(selector) {
++  for (const el of queryAll(selector, document, [])) {
++    if (isVisible(el)) return el;
++  }
++  return null;
++}
++
+ function findComposer() {
+   // Селектора поля ввода больше нет (Раунд 54): поле всегда находится автопоиском —
+   // он на всех сайтах справляется, а ручной селектор только ломался.
+@@ -410,8 +429,10 @@ const isDisabledButton = (button) => Boolean(button.disabled || button.getAttrib
+  */
+ function findSendButton(el) {
+   if (cfg.sendSel) {
+-    const picked = queryAll(cfg.sendSel, document, [])[0];
+-    if (!picked || !isVisible(picked)) return { button: null, why: 'absent' };
++    // Первый видимый матч: по невидимому дубликату («кнопки нет») нельзя отказываться
++    // от отправки, когда живая кнопка на месте и активна.
++    const picked = pickVisible(cfg.sendSel);
++    if (!picked) return { button: null, why: 'absent' };
+     return isDisabledButton(picked) ? { button: picked, why: 'disabled' } : { button: picked, why: 'ok' };
+   }
+   // Кнопка ищется рядом с полем: в его форме или у ближайших предков.
+@@ -1039,17 +1060,26 @@ function composerJudge(el) {
+ }
+ 
+ /** Кто судит о готовности страницы для приёма ответа. Привязанный якорь (селектор
+- * профиля) судит, только когда он найден на странице: спрятан или неактивен — занятость,
++ * профиля) судит, только когда на странице видна его кнопка: спрятана — занятость,
+  * виден и активен — готовность. Селектор, который не находит кнопку (сайт обновил
+  * разметку — раньше из-за этого приём молча умирал до перезагрузки вкладки), больше не
+- * выключает путь: судят кнопки у поля ввода. */
++ * выключает путь: судят кнопки у поля ввода. Отдельный случай — кнопка видна, но
++ * неактивна при ПУСТОМ поле: на одних сайтах это генерация, на других (обновлённый
++ * Qwen держит неактивную «отправить» всегда) — вечный покой. Приметы генерации к этому
++ * моменту уже проверены (isGenerating в checkAnchorReception) и молчат, поэтому решает
++ * судья у поля: если рядом с полем есть готовая кнопка покоя (микрофон) — покой, и
++ * приём не должен стоять из-за того, что привязанная кнопка сама о покое сказать не
++ * умеет; готовой кнопки покоя нет — занятость. */
+ function anchorProbe() {
+   if (cfg.anchorSel) {
+-    const picked = queryAll(cfg.anchorSel, document, [])[0];
++    const picked = pickVisible(cfg.anchorSel);
+     if (picked) {
+-      const idle = isVisible(picked) && !isDisabledButton(picked);
+-      return { busy: !idle, ready: idle ? picked : null };
++      if (!isDisabledButton(picked)) return { busy: false, ready: picked };
++      const judge = composerJudge(findComposer());
++      return judge.ready ? { busy: false, ready: judge.ready } : { busy: true, ready: null };
+     }
++    // Селектор не находит видимую кнопку (сайт спрятал её на время генерации или
++    // обновил разметку) — судят кнопки у поля ввода.
+   }
+   const composer = findComposer();
+   return composer ? composerJudge(composer) : { ready: null, dormant: null };
+@@ -1255,9 +1285,12 @@ const OPS = {
+     const sel = typeof message.sel === 'string' && message.sel.trim() ? message.sel.trim().slice(0, 300) : (cfg.anchorSel || cfg.sendSel);
+     if (!sel) return { ok: true, has: false, ready: true, why: 'none' };
+     try {
+-      const el = queryAll(sel, document, [])[0];
+-      if (!el) return { ok: true, has: true, ready: false, why: 'absent' };
+-      if (!isVisible(el)) return { ok: true, has: true, ready: false, why: 'hidden' };
++      const matches = queryAll(sel, document, []);
++      // Судит первый ВИДИМЫЙ матч: скрытые дубликаты разметки (копия контейнера ввода
++      // с display:none у Qwen) не должны объявлять якорь «скрытым», когда живая кнопка
++      // на месте. Видимых нет, а матчи есть — кнопка действительно спрятана («скрыт»).
++      const el = pickVisible(sel);
++      if (!el) return { ok: true, has: matches.length > 0, ready: false, why: matches.length ? 'hidden' : 'absent' };
+       if (el.disabled || el.getAttribute('aria-disabled') === 'true') return { ok: true, has: true, ready: false, why: 'disabled' };
+       return { ok: true, has: true, ready: true, why: 'active' };
+     } catch {
+diff --git a/web/agent/agent.src.js b/web/agent/agent.src.js
+index 64ebff4..28dbe7c 100644
+--- a/web/agent/agent.src.js
++++ b/web/agent/agent.src.js
+@@ -120,10 +120,17 @@ function collectText() {
+     parts.push(text);
+     length += text.length;
+   };
++  // Неразрывный пробел — обычный пробел для всего, что мы читаем со страницы. Редакторы
++  // кода (у Qwen команда приходит в блоке кода и рендерится Monaco-редактором) рисуют
++  // КАЖДЫЙ пробел неразрывным: без этой замены команда из блока кода исполняется битой
++  // («nvidia-smi\xa0--query-gpu» — для командной строки это один неразрывный токен),
++  // а не «не находится» — парсер блоков такой текст разбирает, и в чат уезжает
++  // ошибочный результат вместо результата команды.
++  const plain = (value) => String(value).replace(/\u00a0/g, ' ');
+   const walk = (parent) => {
+     for (let child = parent.firstChild; child; child = child.nextSibling) {
+       if (child.nodeType === 3) {
+-        push(child.nodeValue, child);
++        push(plain(child.nodeValue), child);
+         continue;
+       }
+       if (child.nodeType !== 1) continue;
+@@ -195,6 +202,18 @@ function queryAll(selector, root, out) {
+   return out;
+ }
+ 
++/** Первый ВИДИМЫЙ элемент по селектору. Сайты держат в разметке скрытые дубликаты
++ * (у обновлённого Qwen рядом с живым полем стоит невидимая копия контейнера ввода
++ * с display:none), и первый матч по порядку документа — часто именно дубликат: судить
++ * о состоянии страницы по невидимой копии нельзя, она вечно «неактивна». Если видимых
++ * нет, а матчи есть — возвращается null: у судьи свой ответ «скрыт». */
++function pickVisible(selector) {
++  for (const el of queryAll(selector, document, [])) {
++    if (isVisible(el)) return el;
++  }
++  return null;
++}
++
+ function findComposer() {
+   // Селектора поля ввода больше нет (Раунд 54): поле всегда находится автопоиском —
+   // он на всех сайтах справляется, а ручной селектор только ломался.
+@@ -319,8 +338,10 @@ const isDisabledButton = (button) => Boolean(button.disabled || button.getAttrib
+  */
+ function findSendButton(el) {
+   if (cfg.sendSel) {
+-    const picked = queryAll(cfg.sendSel, document, [])[0];
+-    if (!picked || !isVisible(picked)) return { button: null, why: 'absent' };
++    // Первый видимый матч: по невидимому дубликату («кнопки нет») нельзя отказываться
++    // от отправки, когда живая кнопка на месте и активна.
++    const picked = pickVisible(cfg.sendSel);
++    if (!picked) return { button: null, why: 'absent' };
+     return isDisabledButton(picked) ? { button: picked, why: 'disabled' } : { button: picked, why: 'ok' };
+   }
+   // Кнопка ищется рядом с полем: в его форме или у ближайших предков.
+@@ -948,17 +969,26 @@ function composerJudge(el) {
+ }
+ 
+ /** Кто судит о готовности страницы для приёма ответа. Привязанный якорь (селектор
+- * профиля) судит, только когда он найден на странице: спрятан или неактивен — занятость,
++ * профиля) судит, только когда на странице видна его кнопка: спрятана — занятость,
+  * виден и активен — готовность. Селектор, который не находит кнопку (сайт обновил
+  * разметку — раньше из-за этого приём молча умирал до перезагрузки вкладки), больше не
+- * выключает путь: судят кнопки у поля ввода. */
++ * выключает путь: судят кнопки у поля ввода. Отдельный случай — кнопка видна, но
++ * неактивна при ПУСТОМ поле: на одних сайтах это генерация, на других (обновлённый
++ * Qwen держит неактивную «отправить» всегда) — вечный покой. Приметы генерации к этому
++ * моменту уже проверены (isGenerating в checkAnchorReception) и молчат, поэтому решает
++ * судья у поля: если рядом с полем есть готовая кнопка покоя (микрофон) — покой, и
++ * приём не должен стоять из-за того, что привязанная кнопка сама о покое сказать не
++ * умеет; готовой кнопки покоя нет — занятость. */
+ function anchorProbe() {
+   if (cfg.anchorSel) {
+-    const picked = queryAll(cfg.anchorSel, document, [])[0];
++    const picked = pickVisible(cfg.anchorSel);
+     if (picked) {
+-      const idle = isVisible(picked) && !isDisabledButton(picked);
+-      return { busy: !idle, ready: idle ? picked : null };
++      if (!isDisabledButton(picked)) return { busy: false, ready: picked };
++      const judge = composerJudge(findComposer());
++      return judge.ready ? { busy: false, ready: judge.ready } : { busy: true, ready: null };
+     }
++    // Селектор не находит видимую кнопку (сайт спрятал её на время генерации или
++    // обновил разметку) — судят кнопки у поля ввода.
+   }
+   const composer = findComposer();
+   return composer ? composerJudge(composer) : { ready: null, dormant: null };
+@@ -1164,9 +1194,12 @@ const OPS = {
+     const sel = typeof message.sel === 'string' && message.sel.trim() ? message.sel.trim().slice(0, 300) : (cfg.anchorSel || cfg.sendSel);
+     if (!sel) return { ok: true, has: false, ready: true, why: 'none' };
+     try {
+-      const el = queryAll(sel, document, [])[0];
+-      if (!el) return { ok: true, has: true, ready: false, why: 'absent' };
+-      if (!isVisible(el)) return { ok: true, has: true, ready: false, why: 'hidden' };
++      const matches = queryAll(sel, document, []);
++      // Судит первый ВИДИМЫЙ матч: скрытые дубликаты разметки (копия контейнера ввода
++      // с display:none у Qwen) не должны объявлять якорь «скрытым», когда живая кнопка
++      // на месте. Видимых нет, а матчи есть — кнопка действительно спрятана («скрыт»).
++      const el = pickVisible(sel);
++      if (!el) return { ok: true, has: matches.length > 0, ready: false, why: matches.length ? 'hidden' : 'absent' };
+       if (el.disabled || el.getAttribute('aria-disabled') === 'true') return { ok: true, has: true, ready: false, why: 'disabled' };
+       return { ok: true, has: true, ready: true, why: 'active' };
+     } catch {
+diff --git a/web/shared/chatlink.js b/web/shared/chatlink.js
+index 97b88ef..485616a 100644
+--- a/web/shared/chatlink.js
++++ b/web/shared/chatlink.js
+@@ -42,6 +42,12 @@ export function sameText(actual, expected) {
+  */
+ export function createChatLink({ host, agent, sleep, log = () => {} }) {
+   const fail = (reason, message, extra = {}) => ({ ok: false, reason, message, ...extra });
++  // Память о «вечном покое»: якорь, который однажды простоял весь запас неактивным без
++  // примет генерации (обновлённый Qwen держит неактивную «отправить» при пустом поле
++  // всегда), больше не держит доставку до конца сессии панели — иначе каждая отправка
++  // платила бы ANCHOR_GRACE_MS заново, и отправка становилась бы «очень долгой».
++  // Якорь снова стал активен — кнопка умеет сигнализировать, память снимается.
++  let anchorRestDormant = false;
+ 
+   // Порядок попыток отправки. «Enter» и «кнопка» — основной способ и запасной;
+   // «только кнопкой» — без запасного Enter: для сайтов, где Enter вставляет перенос
+@@ -104,12 +110,17 @@ export function createChatLink({ host, agent, sleep, log = () => {} }) {
+           // неактивную отправку). Примет генерации к этому моменту уже нет (они
+           // проверяются выше), поэтому ждать «активации» все 90 секунд — значит молча
+           // терять каждое сообщение после первого. Такой якорь ждёт свой запас и
+-          // дальше доставка идёт по общим приметам, как при отсутствующем якоре.
+-          if (anchorSel) {
++          // дальше доставка идёт по общим приметам, как при отсутствующем якоре;
++          // простой запаса запоминается на сессию (anchorRestDormant), чтобы КАЖДАЯ
++          // следующая отправка не платила его заново — иначе «отправка очень долгая».
++          if (anchorSel && !anchorRestDormant) {
+             const anchor = await agent('anchorReady', { sel: anchorSel });
+-            if (!anchor.ready && anchor.why !== 'absent' && anchor.why !== 'invalid') {
++            if (anchor.ready) {
++              anchorRestDormant = false; // кнопка активна — умеет сигнализировать, память о вечном покое снята
++            } else if (anchor.why !== 'absent' && anchor.why !== 'invalid') {
+               if (elapsed >= ANCHOR_GRACE_MS) {
+-                note('anchor-skip', 'доставка: якорь долго не активен, примет генерации нет — продолжаю по общим приметам');
++                anchorRestDormant = true; // вечный покой запомнен: дальше эта сессия не платит за него заново
++                note('anchor-skip', 'доставка: якорь долго не активен без примет генерации — продолжаю по общим приметам (запомнено на сессию)');
+               } else {
+                 note('anchor', 'доставка: жду, пока кнопка-якорь станет активна (модель ещё отвечает, либо якорь выбран неверно)');
+                 await sleep(500);

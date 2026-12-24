@@ -120,10 +120,17 @@ function collectText() {
     parts.push(text);
     length += text.length;
   };
+  // Неразрывный пробел — обычный пробел для всего, что мы читаем со страницы. Редакторы
+  // кода (у Qwen команда приходит в блоке кода и рендерится Monaco-редактором) рисуют
+  // КАЖДЫЙ пробел неразрывным: без этой замены команда из блока кода исполняется битой
+  // («nvidia-smi\xa0--query-gpu» — для командной строки это один неразрывный токен),
+  // а не «не находится» — парсер блоков такой текст разбирает, и в чат уезжает
+  // ошибочный результат вместо результата команды.
+  const plain = (value) => String(value).replace(/\u00a0/g, ' ');
   const walk = (parent) => {
     for (let child = parent.firstChild; child; child = child.nextSibling) {
       if (child.nodeType === 3) {
-        push(child.nodeValue, child);
+        push(plain(child.nodeValue), child);
         continue;
       }
       if (child.nodeType !== 1) continue;
@@ -193,6 +200,18 @@ function queryAll(selector, root, out) {
     if (el.shadowRoot && out.length < 200) queryAll(selector, el.shadowRoot, out);
   }
   return out;
+}
+
+/** Первый ВИДИМЫЙ элемент по селектору. Сайты держат в разметке скрытые дубликаты
+ * (у обновлённого Qwen рядом с живым полем стоит невидимая копия контейнера ввода
+ * с display:none), и первый матч по порядку документа — часто именно дубликат: судить
+ * о состоянии страницы по невидимой копии нельзя, она вечно «неактивна». Если видимых
+ * нет, а матчи есть — возвращается null: у судьи свой ответ «скрыт». */
+function pickVisible(selector) {
+  for (const el of queryAll(selector, document, [])) {
+    if (isVisible(el)) return el;
+  }
+  return null;
 }
 
 function findComposer() {
@@ -319,8 +338,10 @@ const isDisabledButton = (button) => Boolean(button.disabled || button.getAttrib
  */
 function findSendButton(el) {
   if (cfg.sendSel) {
-    const picked = queryAll(cfg.sendSel, document, [])[0];
-    if (!picked || !isVisible(picked)) return { button: null, why: 'absent' };
+    // Первый видимый матч: по невидимому дубликату («кнопки нет») нельзя отказываться
+    // от отправки, когда живая кнопка на месте и активна.
+    const picked = pickVisible(cfg.sendSel);
+    if (!picked) return { button: null, why: 'absent' };
     return isDisabledButton(picked) ? { button: picked, why: 'disabled' } : { button: picked, why: 'ok' };
   }
   // Кнопка ищется рядом с полем: в его форме или у ближайших предков.
@@ -948,17 +969,26 @@ function composerJudge(el) {
 }
 
 /** Кто судит о готовности страницы для приёма ответа. Привязанный якорь (селектор
- * профиля) судит, только когда он найден на странице: спрятан или неактивен — занятость,
+ * профиля) судит, только когда на странице видна его кнопка: спрятана — занятость,
  * виден и активен — готовность. Селектор, который не находит кнопку (сайт обновил
  * разметку — раньше из-за этого приём молча умирал до перезагрузки вкладки), больше не
- * выключает путь: судят кнопки у поля ввода. */
+ * выключает путь: судят кнопки у поля ввода. Отдельный случай — кнопка видна, но
+ * неактивна при ПУСТОМ поле: на одних сайтах это генерация, на других (обновлённый
+ * Qwen держит неактивную «отправить» всегда) — вечный покой. Приметы генерации к этому
+ * моменту уже проверены (isGenerating в checkAnchorReception) и молчат, поэтому решает
+ * судья у поля: если рядом с полем есть готовая кнопка покоя (микрофон) — покой, и
+ * приём не должен стоять из-за того, что привязанная кнопка сама о покое сказать не
+ * умеет; готовой кнопки покоя нет — занятость. */
 function anchorProbe() {
   if (cfg.anchorSel) {
-    const picked = queryAll(cfg.anchorSel, document, [])[0];
+    const picked = pickVisible(cfg.anchorSel);
     if (picked) {
-      const idle = isVisible(picked) && !isDisabledButton(picked);
-      return { busy: !idle, ready: idle ? picked : null };
+      if (!isDisabledButton(picked)) return { busy: false, ready: picked };
+      const judge = composerJudge(findComposer());
+      return judge.ready ? { busy: false, ready: judge.ready } : { busy: true, ready: null };
     }
+    // Селектор не находит видимую кнопку (сайт спрятал её на время генерации или
+    // обновил разметку) — судят кнопки у поля ввода.
   }
   const composer = findComposer();
   return composer ? composerJudge(composer) : { ready: null, dormant: null };
@@ -1164,9 +1194,12 @@ const OPS = {
     const sel = typeof message.sel === 'string' && message.sel.trim() ? message.sel.trim().slice(0, 300) : (cfg.anchorSel || cfg.sendSel);
     if (!sel) return { ok: true, has: false, ready: true, why: 'none' };
     try {
-      const el = queryAll(sel, document, [])[0];
-      if (!el) return { ok: true, has: true, ready: false, why: 'absent' };
-      if (!isVisible(el)) return { ok: true, has: true, ready: false, why: 'hidden' };
+      const matches = queryAll(sel, document, []);
+      // Судит первый ВИДИМЫЙ матч: скрытые дубликаты разметки (копия контейнера ввода
+      // с display:none у Qwen) не должны объявлять якорь «скрытым», когда живая кнопка
+      // на месте. Видимых нет, а матчи есть — кнопка действительно спрятана («скрыт»).
+      const el = pickVisible(sel);
+      if (!el) return { ok: true, has: matches.length > 0, ready: false, why: matches.length ? 'hidden' : 'absent' };
       if (el.disabled || el.getAttribute('aria-disabled') === 'true') return { ok: true, has: true, ready: false, why: 'disabled' };
       return { ok: true, has: true, ready: true, why: 'active' };
     } catch {

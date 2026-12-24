@@ -1,0 +1,481 @@
+diff --git a/PATCHES.md b/PATCHES.md
+index 1398ef1..95a7544 100644
+--- a/PATCHES.md
++++ b/PATCHES.md
+@@ -2456,3 +2456,47 @@ tests/vectors/host-contract.tsv, README.md, docs/TZ.md).
+ 
+ **Версия.** 0.2.78 (package.json, src/core.ahk, tests/fake-host.mjs,
+ tests/vectors/host-contract.tsv, README.md, docs/TZ.md).
++
++## Раунд 56 — «Диагностика»: пробный обмен с хронологией и вердиктом вместо гадания (0.2.79)
++
++**Напасть.** После Раунда 55 пользователь предложил перестать гадать по дампам: «можно
++создать скрипт JS, запускать его на вкладке, отправлять что-то модели и получать ответ,
++а скрипт как раз посмотрит, что приходит, что уходит, видимость кнопок. И этот скрипт
++сделать запускаемым в самом рукочате, типа „Диагностика“, отправит пару каких-то
++вопросов ИИ». До этого каждый сбой разбирался по снимкам разметки, присылаемым вручную:
++видно одно мгновение, а не поведение сайта во времени.
++
++**Кнопка.** (`web/panel/app.js`) В подменю «Якорь» главного меню, рядом с «выбрать», —
++кнопка «диагностика». Недоступна во время диалога моделей и ждущей доставки; пока идёт
++— гаснет (state.diagnosing в зависимостях секции шапки).
++
++**Ход работы.** (`web/shared/engine.js`, `runDiagnostics`) Снимок покоя до отправки →
++в текущий разговор уходит пробное сообщение («ответь словом „понг“, без команд») →
++каждые две секунды страница отчитывается снимком состояния, до 120 секунд → каждая
++СМЕНА состояния — строка в журнале с отметкой времени («+2 с: генерация | disabled |
++Voice Input | disabled | поле пустое») → конец: генерация была видна и стихла при
++пустом поле, либо пробное сообщение доставить не удалось (наблюдение прекращается
++сразу — смотреть не на что), либо вышел срок. Итог — вердикт: годен ли якорь («активен
++в покое», «вечный покой, как у обновлённого Qwen — приём по нему невозможен, о покое
++судит кнопка у поля», «спрятан», «селектор не находит кнопку — перевыберите»), кто
++судит о покое, виден ли маркер конца, длительность цикла. Вердикт — и в журнал, и
++плашкой в панели. Предохранители: при висящей карточке «Не отправлено» запуск отказом
++с объяснением — два неотправленных текста перепутались бы.
++
++**Снимок страницы.** (`web/agent/agent.src.js`, поручение `diag`) Только наблюдение,
++никаких действий: поле ввода (найдено, пусто, в фокусе), приметы генерации, кнопка-якорь
++(сколько матчей у селектора, сколько из них видимых, вердикт первого ВИДИМОГО — как в
++приёме с 0.2.78), судья покоя (`composerJudge`: готовая и погашенная кнопки с метками),
++кнопка отправки (`findSendButton` с причиной), страница (размер, есть ли «@@PC», стоит
++ли маркер конца). Метки укорочены — снимок лёгкий, их до шестидесяти за обмен.
++
++**Тесты.** (`tests/helpers.mjs`) Фейковая страница отвечает на `diag` той же формы.
++(`tests/unit/engine.test.mjs`) Два сценария: полный обмен с вечно неактивным якорем —
++хронология ловит переход в генерацию, итог называет «вечный покой» и судью «Voice
++Input» (заодно зафиксировано, что доставка при вечно неактивном якоре выжидает запас
++один раз и запоминает его на сессию); страница без поля ввода — наблюдение прекращается
++с карточкой «Не отправлено». Всего 180 модульных сценариев зелёные; бандл пересобран,
++статическая проверка проходит. Браузерные тесты по-прежнему ждут Chromium.
++
++**Версия.** 0.2.79 (package.json, src/core.ahk, tests/fake-host.mjs,
++tests/vectors/host-contract.tsv, README.md, docs/TZ.md).
+diff --git a/README.md b/README.md
+index 49c50f4..146d262 100644
+--- a/README.md
++++ b/README.md
+@@ -12,7 +12,7 @@ Windows и сам отправляет результат обратно в ча
+ > исходный код. Для человека порядок тот же: сначала «Как это устроено» и «Что это даёт»,
+ > затем установка и практика, в конце — проверка и разработка.
+ 
+-Версия 0.2.78. Логика покрыта автотестами (178 модульных сценария и 32 сценария в
++Версия 0.2.79. Логика покрыта автотестами (180 модульных сценариев и 32 сценария в
+ настоящем браузере проходят), окно с
+ настоящим WebView2 проверено в работе. Полное описание требований — в
+ [docs/TZ.md](docs/TZ.md); о том, что проверено и что нет, — в разделе
+diff --git a/docs/TZ.md b/docs/TZ.md
+index 2464973..59ec63d 100644
+--- a/docs/TZ.md
++++ b/docs/TZ.md
+@@ -1,6 +1,6 @@
+ # ChatHands — техническое задание
+ 
+-Версия документа соответствует ChatHands 0.2.78. Документ описывает, что инструмент должен
++Версия документа соответствует ChatHands 0.2.79. Документ описывает, что инструмент должен
+ делать и каким правилам подчиняться. Состояние реализации и проверки каждого раздела — в
+ [разделе 11](#11-проверка-и-приёмка) и в `README.md`.
+ 
+diff --git a/package.json b/package.json
+index 65c64ad..a139f51 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "chathands",
+-  "version": "0.2.78",
++  "version": "0.2.79",
+   "private": true,
+   "description": "ChatHands — «руки» для ИИ в обычном веб-чате: окно на AutoHotkey v2 и WebView2 выполняет команды ИИ в выбранной папке Windows",
+   "type": "module",
+diff --git a/src/core.ahk b/src/core.ahk
+index 3bdf5ab..a84980c 100644
+--- a/src/core.ahk
++++ b/src/core.ahk
+@@ -315,7 +315,7 @@ class HandsText {
+ 
+ ; ───────────────────────── ядро ─────────────────────────
+ class HandsCore {
+-    static Version := '0.2.78'
++    static Version := '0.2.79'
+ 
+     ; Типы файлов, которые команда open открывает без включённого запуска программ.
+     static SafeOpenTypes := HandsCore.MakeSet('txt md log csv tsv json xml yaml yml ini pdf png jpg jpeg gif bmp webp docx xlsx pptx rtf odt ods odp html htm')
+diff --git a/tests/fake-host.mjs b/tests/fake-host.mjs
+index d1c18e1..9401739 100644
+--- a/tests/fake-host.mjs
++++ b/tests/fake-host.mjs
+@@ -213,7 +213,7 @@ export function createFakeHost(options = {}) {
+   }
+ 
+   const core = {
+-    hello: () => ['0.2.78', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
++    hello: () => ['0.2.79', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
+     'ws.choose'() {
+       if (!state.pick) throw new HandsError('cancelled', 'папка не выбрана');
+       if (!/^[a-z]:\\[^\\]/i.test(state.pick) || /^[a-z]:\\(windows|program files|users)(\\|$)/i.test(state.pick)) throw new HandsError('bad_root', 'системная папка рабочей папкой быть не может');
+diff --git a/tests/helpers.mjs b/tests/helpers.mjs
+index 0fff41d..3f9f58e 100644
+--- a/tests/helpers.mjs
++++ b/tests/helpers.mjs
+@@ -166,6 +166,28 @@ export function createFakeChat(host) {
+       case 'armSent':
+         reply({ ok: true, armed: true });
+         break;
++      case 'diag':
++        // Снимок для «Диагностики»: форма как у OPS.diag на странице. Кнопка-якорь
++        // судится по chat.anchorSel/chat.anchorReady/chat.anchorWhy, судья покоя —
++        // микрофон (chat.judgeReady=false убирает его), генерация — chat.generating.
++        {
++          const sel = (chat.cfg && chat.cfg.anchorSel) || '';
++          const picked = sel
++            ? (chat.anchorWhy === 'hidden'
++              ? { why: 'hidden' }
++              : { why: chat.anchorReady === false ? (chat.anchorWhy ?? 'disabled') : 'active', tag: 'button', label: 'Отправить', disabled: chat.anchorReady === false, visible: true })
++            : null;
++          reply({
++            ok: true,
++            composer: { tag: 'textarea', empty: chat.composer === '', focused: true },
++            generating: Boolean(chat.generating),
++            anchor: sel ? { sel, matches: 1, visible: chat.anchorWhy === 'hidden' ? 0 : 1, picked } : { sel: '' },
++            judge: { ready: chat.judgeReady === false ? null : { tag: 'button', label: 'Voice Input', disabled: false, visible: true }, dormant: null },
++            send: { why: chat.composer ? 'ok' : 'disabled' },
++            page: { chars: 1200, hasMark: false, endMark: false },
++          });
++        }
++        break;
+       default:
+         reply({ ok: false });
+     }
+diff --git a/tests/unit/engine.test.mjs b/tests/unit/engine.test.mjs
+index 72f520c..9763389 100644
+--- a/tests/unit/engine.test.mjs
++++ b/tests/unit/engine.test.mjs
+@@ -1529,3 +1529,54 @@ test('доставка зависла — предохранитель прер
+     t.cleanup();
+   }
+ });
++
++test('диагностика: хронология в журнале и вердикт о вечном покое якоря', async () => {
++  const t = await createRig();
++  try {
++    // Картинка обновлённого Qwen: якорь «отправить» при пустом поле всегда неактивен,
++    // о покое судит микрофон. Диагностика обязана это увидеть и назвать словами.
++    t.engine.state.profiles.find((item) => item.id === 'chatgpt').anchorSel = '#send';
++    await t.engine.updateSettings({ profileId: 'chatgpt' });
++    t.chat.hello(); // профиль уже был выбран: hello переотправляет cfg с якорем на страницу
++    t.chat.anchorSel = '#send';
++    t.chat.anchorReady = false;
++    t.chat.anchorWhy = 'disabled';
++    let phase = 'idle';
++    t.host.state.onChatSubmit = () => { phase = 'generating'; t.chat.generating = true; };
++    const run = t.engine.runDiagnostics();
++    await settle();
++    assert.ok(t.engine.state.diagnosing, 'диагностика идёт');
++    for (let i = 0; i < 10; i += 1) await t.clock.advance(2000); // запас якоря в доставке + такты сэмплов
++    assert.equal(phase, 'generating', 'пробное сообщение ушло, сайт «генерирует»');
++    t.chat.generating = false; // ответ готов, поле пустое — обмен завершён
++    for (let i = 0; i < 6; i += 1) await t.clock.advance(2000);
++    await run;
++    assert.equal(t.engine.state.diagnosing, false, 'диагностика завершилась');
++    const journalText = t.engine.state.journal.join('\n');
++    assert.match(journalText, /диагностика покой:/, 'снимок покоя до отправки');
++    assert.match(journalText, /диагностика \+\d+ с: генерация \| disabled/, 'переход в генерацию попал в хронологию');
++    assert.match(journalText, /диагностика итог: ответ получен за \d+ с/, 'итог с длительностью цикла');
++    assert.match(journalText, /вечный покой/, 'вердикт называет вечный покой якоря');
++    assert.match(journalText, /о покое судит кнопка «Voice Input»/, 'вердикт называет судью покоя');
++  } finally {
++    t.cleanup();
++  }
++});
++
++test('диагностика: без доставляемого поля — наблюдение прекращается, карточка объясняет', async () => {
++  const t = await createRig();
++  try {
++    t.chat.found = false;
++    t.chat.hello(); // страница «перегрузилась» и поле ввода ещё не появилось
++    const run = t.engine.runDiagnostics();
++    await settle();
++    for (let i = 0; i < 6; i += 1) await t.clock.advance(2000);
++    await run;
++    const journalText = t.engine.state.journal.join('\n');
++    assert.match(journalText, /диагностика покой:/, 'снимок покоя снят, даже когда поля ещё нет');
++    assert.match(journalText, /доставить не удалось/, 'итог объясняет, что обмен не начался');
++    assert.equal(t.engine.state.diagnosing, false);
++  } finally {
++    t.cleanup();
++  }
++});
+diff --git a/tests/vectors/host-contract.tsv b/tests/vectors/host-contract.tsv
+index b6538ac..9cf2632 100644
+--- a/tests/vectors/host-contract.tsv
++++ b/tests/vectors/host-contract.tsv
+@@ -90,7 +90,7 @@ store.append	settings	x	=>	err	bad_args
+ store.set	journal	x	=>	err	bad_args
+ 
+ # запуск программ: выключен, пока пользователь не включит его в окне Windows
+-hello	=>	ok	0.2.78	*	*	*	deny	*	0	*	0
++hello	=>	ok	0.2.79	*	*	*	deny	*	0	*	0
+ cfg.runPolicy	=>	ok	deny	0
+ proc.run	echo 1	=>	err	run_disabled
+ fs.write	tool.exe	MZ	=>	ok	2	0	utf-8
+diff --git a/web/agent/agent.bundle.js b/web/agent/agent.bundle.js
+index fe0ae49..a70ed67 100644
+--- a/web/agent/agent.bundle.js
++++ b/web/agent/agent.bundle.js
+@@ -1420,6 +1420,51 @@ const OPS = {
+     pickStop();
+     return { ok: true };
+   },
++  diag() {
++    // Снимок для «Диагностики» (панель): что на странице видно прямо сейчас — без
++    // всяких действий, только наблюдение. Метки кнопок укорочены: снимок лёгкий,
++    // панель снимает его каждые две секунды на протяжении всего пробного обмена.
++    const describeButton = (el) => ({
++      tag: el.tagName.toLowerCase(),
++      label: [el.getAttribute('aria-label'), el.getAttribute('title'), String(el.textContent || '').trim().slice(0, 30)].filter(Boolean).join(' | ').slice(0, 80),
++      disabled: isDisabledButton(el),
++      visible: isVisible(el),
++    });
++    const composer = findComposer();
++    const judge = composer ? composerJudge(composer) : null;
++    const send = composer ? findSendButton(composer) : null;
++    const anchorSel = cfg.anchorSel;
++    let anchor = { sel: '' };
++    if (anchorSel) {
++      const matches = queryAll(anchorSel, document, []);
++      const picked = pickVisible(anchorSel);
++      anchor = {
++        sel: anchorSel.slice(0, 120),
++        matches: matches.length,
++        visible: matches.filter((el) => isVisible(el)).length,
++        picked: picked
++          ? { why: isDisabledButton(picked) ? 'disabled' : 'active', ...describeButton(picked) }
++          : (matches.length ? { why: 'hidden' } : { why: 'absent' }),
++      };
++    }
++    const page = collectText();
++    return {
++      ok: true,
++      composer: composer ? { tag: composer.tagName.toLowerCase(), empty: strip(composerText(composer)) === '', focused: composer === document.activeElement } : null,
++      generating: Boolean(OPS.isGenerating().generating),
++      anchor,
++      judge: judge ? {
++        ready: judge.ready ? describeButton(judge.ready) : null,
++        dormant: judge.dormant ? describeButton(judge.dormant) : null,
++      } : null,
++      send: send ? { why: send.why, ...(send.button ? describeButton(send.button) : {}) } : { why: 'absent' },
++      page: {
++        chars: page.text.length,
++        hasMark: page.text.includes(PC_MARK),
++        endMark: Boolean(cfg.endMark && lastMarkerLine(page.text, cfg.endMark, page.text.length, false) >= 0),
++      },
++    };
++  },
+ };
+ 
+ // ───────────── режим выбора селектора ─────────────
+diff --git a/web/agent/agent.src.js b/web/agent/agent.src.js
+index 28dbe7c..83bed3c 100644
+--- a/web/agent/agent.src.js
++++ b/web/agent/agent.src.js
+@@ -1329,6 +1329,51 @@ const OPS = {
+     pickStop();
+     return { ok: true };
+   },
++  diag() {
++    // Снимок для «Диагностики» (панель): что на странице видно прямо сейчас — без
++    // всяких действий, только наблюдение. Метки кнопок укорочены: снимок лёгкий,
++    // панель снимает его каждые две секунды на протяжении всего пробного обмена.
++    const describeButton = (el) => ({
++      tag: el.tagName.toLowerCase(),
++      label: [el.getAttribute('aria-label'), el.getAttribute('title'), String(el.textContent || '').trim().slice(0, 30)].filter(Boolean).join(' | ').slice(0, 80),
++      disabled: isDisabledButton(el),
++      visible: isVisible(el),
++    });
++    const composer = findComposer();
++    const judge = composer ? composerJudge(composer) : null;
++    const send = composer ? findSendButton(composer) : null;
++    const anchorSel = cfg.anchorSel;
++    let anchor = { sel: '' };
++    if (anchorSel) {
++      const matches = queryAll(anchorSel, document, []);
++      const picked = pickVisible(anchorSel);
++      anchor = {
++        sel: anchorSel.slice(0, 120),
++        matches: matches.length,
++        visible: matches.filter((el) => isVisible(el)).length,
++        picked: picked
++          ? { why: isDisabledButton(picked) ? 'disabled' : 'active', ...describeButton(picked) }
++          : (matches.length ? { why: 'hidden' } : { why: 'absent' }),
++      };
++    }
++    const page = collectText();
++    return {
++      ok: true,
++      composer: composer ? { tag: composer.tagName.toLowerCase(), empty: strip(composerText(composer)) === '', focused: composer === document.activeElement } : null,
++      generating: Boolean(OPS.isGenerating().generating),
++      anchor,
++      judge: judge ? {
++        ready: judge.ready ? describeButton(judge.ready) : null,
++        dormant: judge.dormant ? describeButton(judge.dormant) : null,
++      } : null,
++      send: send ? { why: send.why, ...(send.button ? describeButton(send.button) : {}) } : { why: 'absent' },
++      page: {
++        chars: page.text.length,
++        hasMark: page.text.includes(PC_MARK),
++        endMark: Boolean(cfg.endMark && lastMarkerLine(page.text, cfg.endMark, page.text.length, false) >= 0),
++      },
++    };
++  },
+ };
+ 
+ // ───────────── режим выбора селектора ─────────────
+diff --git a/web/panel/app.js b/web/panel/app.js
+index 290e84c..5bc34c4 100644
+--- a/web/panel/app.js
++++ b/web/panel/app.js
+@@ -159,7 +159,7 @@ export function startApp({ engine, root }) {
+     const selected = state.profiles.find((p) => p.id === state.settings.profileId) ?? null;
+     // Действующий якорь выбранного подключения: сессионный выбор перекрывает запомненный.
+     const anchorSel = (selected && (state.sessionAnchors[selected.id] ?? selected.anchorSel)) || '';
+-    section(els.top, [state.profiles.map((p) => [p.id, p.name, p.anchorSel]), state.settings.profileId, chat, state.ready, ui.settings, state.conversation.active, state.picking, ui.urlEdit, ui.anchorEdit, state.delivering, state.deliverStep], () => [
++    section(els.top, [state.profiles.map((p) => [p.id, p.name, p.anchorSel]), state.settings.profileId, chat, state.ready, ui.settings, state.conversation.active, state.picking, ui.urlEdit, ui.anchorEdit, state.delivering, state.deliverStep, state.diagnosing], () => [
+       h('div', { class: 'row' },
+         select([['', '— выберите —'], ...state.profiles.map((p) => [p.id, p.name])], state.settings.profileId, (id) => engine.updateSettings({ profileId: id }), { class: 'grow', title: 'Подключение', disabled: state.conversation.active, dataset: { act: 'profile' } }),
+         // Скрытие элементов страницы — из шапки, как раньше кнопка якоря: клик по мешающему
+@@ -183,7 +183,8 @@ export function startApp({ engine, root }) {
+         ? h('div', { class: 'row' },
+             button('Якорь', 'anchor-edit', () => { ui.anchorEdit = false; render(); }, { class: 'pressed top-fixed', title: 'Скрыть подменю кнопки-якоря', disabled: state.conversation.active }),
+             anchorBox = h('input', { type: 'text', class: 'grow url-input', value: anchorSel, placeholder: 'CSS-селектор кнопки-якоря', name: 'anchor-input', 'aria-label': 'Кнопка-якорь: селектор', title: 'Кнопка состояния покоя при пустом поле (микрофон или отправка): по ней приём видит, что модель ответила и ждёт ввода. Введите селектор и нажмите Enter — он запомнится за подключением; очистите поле и нажмите Enter — якорь убран.', onkeydown: (event) => { if (event.key === 'Enter') { event.preventDefault(); engine.setAnchor(anchorBox.value).then(render); } else if (event.key === 'Escape') { ui.anchorEdit = false; render(); } } }),
+-            button('выбрать', 'anchor-pick', () => engine.pickAnchor({ remember: true }), { class: 'secondary top-fixed', title: 'Кликните на странице чата кнопку, видимую и активную при пустом поле, когда модель молчит (микрофон или отправка), — селектор запомнится за подключением. Esc — отмена (в панели или на странице).', disabled: state.conversation.active }))
++            button('выбрать', 'anchor-pick', () => engine.pickAnchor({ remember: true }), { class: 'secondary top-fixed', title: 'Кликните на странице чата кнопку, видимую и активную при пустом поле, когда модель молчит (микрофон или отправка), — селектор запомнится за подключением. Esc — отмена (в панели или на странице).', disabled: state.conversation.active }),
++            button('диагностика', 'diag', () => engine.runDiagnostics(), { class: 'secondary top-fixed', title: 'Диагностика приёма: в текущий разговор уйдёт пробное сообщение, а панель каждые две секунды запишет в журнал, что на странице видно — якорь, судья покоя, кнопка отправки, приметы генерации, поле ввода. Итог — вердиктом: годен ли якорь и кто судит о покое. Не запускайте при ждущей доставке и не отправляйте сообщений вручную, пока идёт.', disabled: state.diagnosing || state.conversation.active }))
+         : selected
+           ? h('div', { class: 'row' },
+               button('Якорь', 'anchor-edit', () => { ui.anchorEdit = true; render(); }, { class: 'top-fixed', title: 'Кнопка-якорь для этого подключения — главная примета приёма ответа: кнопка, видимая и активная при пустом поле (микрофон или отправка). Раскрыть подменю: выбрать кликом по странице или вписать селектор.', disabled: state.conversation.active }),
+diff --git a/web/shared/engine.js b/web/shared/engine.js
+index b3fc3ae..542e84e 100644
+--- a/web/shared/engine.js
++++ b/web/shared/engine.js
+@@ -65,6 +65,7 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
+     unsent: null,
+     delivering: false, // идёт доставка сообщения: панель показывает статус шага
+     deliverStep: '', // на каком шаге стоит доставка (ждёт генерации, якоря, поля ввода…)
++    diagnosing: false, // идёт «Диагностика»: кнопка занята, повторный запуск не нужен
+     partial: '',
+     notices: [],
+     journal: [],
+@@ -885,6 +886,105 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
+     emit();
+   }
+ 
++  // ───────────── диагностика приёма ─────────────
++
++  // «Не гадать, а посмотреть»: пробное сообщение уходит в текущий разговор, и каждые
++  // две секунды страница отчитывается, что на ней видно — кнопка-якорь, судья покоя,
++  // кнопка отправки, приметы генерации, поле ввода. Хронология — в журнале, итог —
++  // вердиктом: годен ли якорь, кто судит о покое, сколько длился цикл.
++  const DIAG_TEXT = 'Диагностика ChatHands: ответь одним коротким сообщением — просто слово «понг», без команд и без блоков.';
++  const DIAG_STEP_MS = 2000;
++  const DIAG_LIMIT_MS = 120000;
++
++  const diagLabel = (button) => (button ? String(button.label || button.tag || '').slice(0, 40) : '');
++  /** Компактный ключ состояния страницы: смена ключа — строка в хронологии. */
++  function diagKey(snap) {
++    if (!snap) return 'страница не отвечает';
++    return [
++      snap.generating ? 'генерация' : 'покой',
++      snap.anchor && snap.anchor.picked ? snap.anchor.picked.why : '—',
++      diagLabel(snap.judge && snap.judge.ready),
++      snap.send ? snap.send.why : '—',
++      snap.composer && !snap.composer.empty ? 'поле с текстом' : 'поле пустое',
++    ].join(' | ');
++  }
++
++  /** Вердикт по последнему снимку покоя: что с якорем, кто судит, что видно. */
++  function diagVerdict(snap) {
++    if (!snap) return 'страница не отвечает — обновите вкладку чата и повторите';
++    const parts = [];
++    const anchor = snap.anchor;
++    const picked = anchor && anchor.picked;
++    if (anchor && anchor.sel) {
++      if (!picked || picked.why === 'absent') parts.push(`якорь «${anchor.sel}»: селектор не находит кнопку — перевыберите`);
++      else if (picked.why === 'hidden') parts.push('якорь в покое спрятан — сам судить не может, приём идёт по общим приметам');
++      else if (picked.why === 'disabled') parts.push(`якорь «${diagLabel(picked)}» в покое неактивен (вечный покой, как у обновлённого Qwen) — приём по нему невозможен, о покое судит кнопка у поля (учтено с 0.2.78)`);
++      else parts.push(`якорь «${diagLabel(picked)}» активен в покое — годный`);
++    } else parts.push('якорь не задан — приём держится на маркере конца и общих приметах');
++    const ready = snap.judge && snap.judge.ready;
++    if (ready) parts.push(`о покое судит кнопка «${diagLabel(ready)}»`);
++    parts.push(snap.generating ? 'в покое видны приметы генерации — они держат тишину навсегда, приём стоит' : 'примет генерации в покое нет');
++    if (snap.page && snap.page.endMark) parts.push('маркер конца на странице');
++    return parts.join('; ');
++  }
++
++  async function runDiagnostics() {
++    if (state.diagnosing) return;
++    if (state.delivering) { notice('warn', 'Дождитесь конца текущей отправки: диагностика встала бы в очередь за ней.'); return; }
++    if (state.conversation.active) { notice('warn', 'Во время диалога моделей диагностика не нужна: обмен идёт по своим маркерам.'); return; }
++    if (state.unsent) { notice('warn', 'Сначала разберите карточку «Не отправлено»: диагностика шлёт своё пробное сообщение, и две неотправленных текста перепутаются.'); return; }
++    if (!state.chat.agent) { notice('warn', 'Страница чата не открыта: диагностика смотрит на живую страницу.'); return; }
++    state.diagnosing = true;
++    emit();
++    const sample = async () => {
++      try {
++        const snap = await agent('diag');
++        return snap && snap.ok ? snap : null;
++      } catch {
++        return null; // страница перезагружается — пропускаем такт, вердикт по последнему снимку
++      }
++    };
++    try {
++      journal('диагностика: снимок покоя до отправки');
++      const rest0 = await sample();
++      journal(`диагностика покой: ${diagKey(rest0)}`);
++      journal('диагностика: отправляю пробное сообщение в текущий разговор — ответ ИИ войдёт в его историю');
++      const startedAt = now();
++      void sendCustom(DIAG_TEXT).catch((err) => journal(`диагностика: отправка не удалась — ${describeError(err).msg}`));
++      let sawGenerating = false;
++      let answered = false;
++      let last = diagKey(rest0);
++      let rest = rest0;
++      for (let elapsed = 0; elapsed < DIAG_LIMIT_MS; elapsed += DIAG_STEP_MS) {
++        await sleep(DIAG_STEP_MS);
++        const snap = await sample();
++        if (snap) {
++          rest = snap;
++          if (snap.generating) sawGenerating = true;
++          const key = diagKey(snap);
++          if (key !== last) {
++            last = key;
++            journal(`диагностика +${Math.round((now() - startedAt) / 1000)} с: ${key}`);
++          }
++          // Конец обмена: генерация была видна и стихла при пустом поле — можно судить о покое.
++          if (sawGenerating && !snap.generating && snap.composer && snap.composer.empty) { answered = true; break; }
++        }
++        // Пробное сообщение доставить не удалось (карточка «Не отправлено»): смотреть
++        // дальше не на что — обмен не начался, наблюдение прекращается.
++        if (state.unsent) break;
++      }
++      const total = Math.round((now() - startedAt) / 1000);
++      const failed = Boolean(state.unsent);
++      journal(`диагностика итог: ${failed ? 'пробное сообщение доставить не удалось — смотрите карточку «Не отправлено»' : answered ? `ответ получен за ${total} с` : `за ${total} с конец ответа не увиден`}; ${diagVerdict(rest)}`);
++      notice('info', failed
++        ? 'Диагностика: пробное сообщение доставить не удалось — смотрите карточку «Не отправлено» и хронологию в журнале.'
++        : `Диагностика завершена (${total} с): ${diagVerdict(rest)}. Хронология по секундам — в журнале.`);
++    } finally {
++      state.diagnosing = false;
++      emit();
++    }
++  }
++
+   function dismissNotice(noticeUid) {
+     state.notices = state.notices.filter((item) => item.uid !== noticeUid);
+     emit();
+@@ -1730,6 +1830,7 @@ export function createEngine({ host, sandbox, sleep = (ms) => new Promise((resol
+     setFullTrust,
+     pickAnchor,
+     setAnchor,
++    runDiagnostics,
+     cancelPicker,
+     openView,
+     focusChat: () => host.call('chat.focus').catch(() => {}),

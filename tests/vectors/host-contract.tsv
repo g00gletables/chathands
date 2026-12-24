@@ -90,7 +90,7 @@ store.append	settings	x	=>	err	bad_args
 store.set	journal	x	=>	err	bad_args
 
 # запуск программ: выключен, пока пользователь не включит его в окне Windows
-hello	=>	ok	0.2.77	*	*	*	deny	*	0	*	0
+hello	=>	ok	0.2.78	*	*	*	deny	*	0	*	0
 cfg.runPolicy	=>	ok	deny	0
 proc.run	echo 1	=>	err	run_disabled
 fs.write	tool.exe	MZ	=>	ok	2	0	utf-8
