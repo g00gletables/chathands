@@ -1,0 +1,193 @@
+diff --git a/PATCHES.md b/PATCHES.md
+index c50c5d3..f1aaaa8 100644
+--- a/PATCHES.md
++++ b/PATCHES.md
+@@ -2592,3 +2592,10 @@ tests/vectors/host-contract.tsv, README.md, docs/TZ.md).
+ **Версия.** 0.2.81 (package.json, src/core.ahk, tests/fake-host.mjs,
+ tests/vectors/host-contract.tsv, README.md, docs/TZ.md). Версия отображается
+ в программе и в проверке хоста: по ней видно, какая сборка загружена.
++
++## Раунд 58б — тише диагностика, версия 0.2.82
++
++Строка «скан» пишется только при изменении набора закрытых блоков или состояния ожидания
++(хвост страницы и число меток убраны). Когда появляется незакрытый блок, панель получает
++одну строку «незакрытый блок N пропущен, разбор идёт дальше». Версия 0.2.82 (те же файлы,
++что и в 0.2.81).
+diff --git a/README.md b/README.md
+index 0cc0acd..88cc892 100644
+--- a/README.md
++++ b/README.md
+@@ -12,7 +12,7 @@ Windows и сам отправляет результат обратно в ча
+ > исходный код. Для человека порядок тот же: сначала «Как это устроено» и «Что это даёт»,
+ > затем установка и практика, в конце — проверка и разработка.
+ 
+-Версия 0.2.81. Логика покрыта автотестами (185 модульных сценариев и 32 сценария в
++Версия 0.2.82. Логика покрыта автотестами (185 модульных сценариев и 32 сценария в
+ настоящем браузере проходят), окно с
+ настоящим WebView2 проверено в работе. Полное описание требований — в
+ [docs/TZ.md](docs/TZ.md); о том, что проверено и что нет, — в разделе
+diff --git a/docs/TZ.md b/docs/TZ.md
+index 4711375..1a195a2 100644
+--- a/docs/TZ.md
++++ b/docs/TZ.md
+@@ -1,6 +1,6 @@
+ # ChatHands — техническое задание
+ 
+-Версия документа соответствует ChatHands 0.2.81. Документ описывает, что инструмент должен
++Версия документа соответствует ChatHands 0.2.82. Документ описывает, что инструмент должен
+ делать и каким правилам подчиняться. Состояние реализации и проверки каждого раздела — в
+ [разделе 11](#11-проверка-и-приёмка) и в `README.md`.
+ 
+diff --git a/package.json b/package.json
+index f192b27..e15a6cd 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "chathands",
+-  "version": "0.2.81",
++  "version": "0.2.82",
+   "private": true,
+   "description": "ChatHands — «руки» для ИИ в обычном веб-чате: окно на AutoHotkey v2 и WebView2 выполняет команды ИИ в выбранной папке Windows",
+   "type": "module",
+diff --git a/src/core.ahk b/src/core.ahk
+index 6ddfd60..f6f13ef 100644
+--- a/src/core.ahk
++++ b/src/core.ahk
+@@ -315,7 +315,7 @@ class HandsText {
+ 
+ ; ───────────────────────── ядро ─────────────────────────
+ class HandsCore {
+-    static Version := '0.2.81'
++    static Version := '0.2.82'
+ 
+     ; Типы файлов, которые команда open открывает без включённого запуска программ.
+     static SafeOpenTypes := HandsCore.MakeSet('txt md log csv tsv json xml yaml yml ini pdf png jpg jpeg gif bmp webp docx xlsx pptx rtf odt ods odp html htm')
+diff --git a/tests/fake-host.mjs b/tests/fake-host.mjs
+index fdbe9c9..11cd66e 100644
+--- a/tests/fake-host.mjs
++++ b/tests/fake-host.mjs
+@@ -213,7 +213,7 @@ export function createFakeHost(options = {}) {
+   }
+ 
+   const core = {
+-    hello: () => ['0.2.81', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
++    hello: () => ['0.2.82', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
+     'ws.choose'() {
+       if (!state.pick) throw new HandsError('cancelled', 'папка не выбрана');
+       if (!/^[a-z]:\\[^\\]/i.test(state.pick) || /^[a-z]:\\(windows|program files|users)(\\|$)/i.test(state.pick)) throw new HandsError('bad_root', 'системная папка рабочей папкой быть не может');
+diff --git a/tests/vectors/host-contract.tsv b/tests/vectors/host-contract.tsv
+index 3236e89..211cb37 100644
+--- a/tests/vectors/host-contract.tsv
++++ b/tests/vectors/host-contract.tsv
+@@ -90,7 +90,7 @@ store.append	settings	x	=>	err	bad_args
+ store.set	journal	x	=>	err	bad_args
+ 
+ # запуск программ: выключен, пока пользователь не включит его в окне Windows
+-hello	=>	ok	0.2.81	*	*	*	deny	*	0	*	0
++hello	=>	ok	0.2.82	*	*	*	deny	*	0	*	0
+ cfg.runPolicy	=>	ok	deny	0
+ proc.run	echo 1	=>	err	run_disabled
+ fs.write	tool.exe	MZ	=>	ok	2	0	utf-8
+diff --git a/web/agent/agent.bundle.js b/web/agent/agent.bundle.js
+index 22707e2..a587afe 100644
+--- a/web/agent/agent.bundle.js
++++ b/web/agent/agent.bundle.js
+@@ -711,7 +711,7 @@ function scan() {
+     anchorLostPosted = false;
+   }
+   if (stableSince.size > 3000) stableSince.clear(); // длинный разговор не копит карту бесконечно
+-  diagScan(page, found, sealed, armed, anchorEnd);
++  diagScan(found, sealed, armed, anchorEnd);
+   const nowMs = Date.now();
+   for (const block of found) {
+     if (!block.complete) {
+@@ -757,20 +757,27 @@ function scan() {
+   if (fresh.length) post({ t: 'blocks', list: fresh });
+ }
+ 
+-// Диагностика скана (Раунд 58, без влияния на логику): панель получает строку только
+-// тогда, когда картина меняется — число меток, блоки по номерам (… — не закрыт),
+-// запечатан ли ответ, состояние свежести и видимость вкладки.
++// Диагностика скана (Раунд 58, без влияния на логику): строка в журнал — только когда
++// меняется набор закрытых блоков или состояние ожидания; отдельная строка — когда появился
++// незакрытый блок (он пропускается, разбор идёт дальше).
+ let diagSig = '';
+-function diagScan(page, found, sealed, armed, anchorEnd) {
+-  const marks = page.text.split(PC_MARK).length - 1;
+-  const parts = found.map((b) => `${commandIdOf(b.json) ?? '-'}${b.complete ? '' : '…'}`);
+-  // Хвост открытого блока: последние знаки, которые агент видит на странице.
++let diagOpenId = '';
++function diagScan(found, sealed, armed, anchorEnd) {
++  const idOf = (json) => {
++    const id = commandIdOf(json);
++    return Number.isInteger(id) ? id : '?';
++  };
++  const ids = [...new Set(found.filter((b) => b.complete).map((b) => idOf(b.json)))];
+   const open = found.find((b) => !b.complete);
+-  const tail = open ? ` хвост открытого блока (${open.json.length} знаков): «${page.text.slice(-120).replace(/\s+/g, ' ')}»` : '';
+-  const sig = `${marks}|${parts.join(',')}|${sealed ? 1 : 0}${armed ? 1 : 0}${anchorEnd >= 0 ? 1 : 0}|${document.visibilityState}`;
++  const openId = open ? idOf(open.json) : '';
++  const state = `${sealed ? 1 : 0}${armed ? 1 : 0}${anchorEnd >= 0 ? 1 : 0}`;
++  const sig = `${ids.join(',')}|${openId}|${state}|${document.visibilityState}`;
+   if (sig === diagSig) return;
+   diagSig = sig;
+-  post({ t: 'scandiag', text: `скан: меток @@PC ${marks}, блоки [${parts.join(' ')}]; запечатан ${sealed ? 'да' : 'нет'}, ожидание ${armed ? 'да' : 'нет'}, якорь ${anchorEnd >= 0 ? 'найден' : 'нет'}; последний принятый id ${lastAcceptedId || '-'}, пол ${sessionFloor || '-'}; вкладка ${document.visibilityState}.${tail}` });
++  const announce = open && openId !== diagOpenId;
++  diagOpenId = openId;
++  const note = announce ? ` · незакрытый блок ${openId} пропущен, разбор идёт дальше` : '';
++  post({ t: 'scandiag', text: `скан: блоков ${ids.length} [${ids.join(' ')}]; запечатан ${sealed ? 'да' : 'нет'}, ожидание ${armed ? 'да' : 'нет'}, якорь ${anchorEnd >= 0 ? 'найден' : 'нет'}; вкладка ${document.visibilityState}${note}` });
+ }
+ 
+ function scheduleScan() {
+diff --git a/web/agent/agent.src.js b/web/agent/agent.src.js
+index 1790992..8c1ae36 100644
+--- a/web/agent/agent.src.js
++++ b/web/agent/agent.src.js
+@@ -618,7 +618,7 @@ function scan() {
+     anchorLostPosted = false;
+   }
+   if (stableSince.size > 3000) stableSince.clear(); // длинный разговор не копит карту бесконечно
+-  diagScan(page, found, sealed, armed, anchorEnd);
++  diagScan(found, sealed, armed, anchorEnd);
+   const nowMs = Date.now();
+   for (const block of found) {
+     if (!block.complete) {
+@@ -664,20 +664,27 @@ function scan() {
+   if (fresh.length) post({ t: 'blocks', list: fresh });
+ }
+ 
+-// Диагностика скана (Раунд 58, без влияния на логику): панель получает строку только
+-// тогда, когда картина меняется — число меток, блоки по номерам (… — не закрыт),
+-// запечатан ли ответ, состояние свежести и видимость вкладки.
++// Диагностика скана (Раунд 58, без влияния на логику): строка в журнал — только когда
++// меняется набор закрытых блоков или состояние ожидания; отдельная строка — когда появился
++// незакрытый блок (он пропускается, разбор идёт дальше).
+ let diagSig = '';
+-function diagScan(page, found, sealed, armed, anchorEnd) {
+-  const marks = page.text.split(PC_MARK).length - 1;
+-  const parts = found.map((b) => `${commandIdOf(b.json) ?? '-'}${b.complete ? '' : '…'}`);
+-  // Хвост открытого блока: последние знаки, которые агент видит на странице.
++let diagOpenId = '';
++function diagScan(found, sealed, armed, anchorEnd) {
++  const idOf = (json) => {
++    const id = commandIdOf(json);
++    return Number.isInteger(id) ? id : '?';
++  };
++  const ids = [...new Set(found.filter((b) => b.complete).map((b) => idOf(b.json)))];
+   const open = found.find((b) => !b.complete);
+-  const tail = open ? ` хвост открытого блока (${open.json.length} знаков): «${page.text.slice(-120).replace(/\s+/g, ' ')}»` : '';
+-  const sig = `${marks}|${parts.join(',')}|${sealed ? 1 : 0}${armed ? 1 : 0}${anchorEnd >= 0 ? 1 : 0}|${document.visibilityState}`;
++  const openId = open ? idOf(open.json) : '';
++  const state = `${sealed ? 1 : 0}${armed ? 1 : 0}${anchorEnd >= 0 ? 1 : 0}`;
++  const sig = `${ids.join(',')}|${openId}|${state}|${document.visibilityState}`;
+   if (sig === diagSig) return;
+   diagSig = sig;
+-  post({ t: 'scandiag', text: `скан: меток @@PC ${marks}, блоки [${parts.join(' ')}]; запечатан ${sealed ? 'да' : 'нет'}, ожидание ${armed ? 'да' : 'нет'}, якорь ${anchorEnd >= 0 ? 'найден' : 'нет'}; последний принятый id ${lastAcceptedId || '-'}, пол ${sessionFloor || '-'}; вкладка ${document.visibilityState}.${tail}` });
++  const announce = open && openId !== diagOpenId;
++  diagOpenId = openId;
++  const note = announce ? ` · незакрытый блок ${openId} пропущен, разбор идёт дальше` : '';
++  post({ t: 'scandiag', text: `скан: блоков ${ids.length} [${ids.join(' ')}]; запечатан ${sealed ? 'да' : 'нет'}, ожидание ${armed ? 'да' : 'нет'}, якорь ${anchorEnd >= 0 ? 'найден' : 'нет'}; вкладка ${document.visibilityState}${note}` });
+ }
+ 
+ function scheduleScan() {

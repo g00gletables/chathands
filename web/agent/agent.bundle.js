@@ -711,7 +711,7 @@ function scan() {
     anchorLostPosted = false;
   }
   if (stableSince.size > 3000) stableSince.clear(); // длинный разговор не копит карту бесконечно
-  diagScan(page, found, sealed, armed, anchorEnd);
+  diagScan(found, sealed, armed, anchorEnd);
   const nowMs = Date.now();
   for (const block of found) {
     if (!block.complete) {
@@ -757,20 +757,27 @@ function scan() {
   if (fresh.length) post({ t: 'blocks', list: fresh });
 }
 
-// Диагностика скана (Раунд 58, без влияния на логику): панель получает строку только
-// тогда, когда картина меняется — число меток, блоки по номерам (… — не закрыт),
-// запечатан ли ответ, состояние свежести и видимость вкладки.
+// Диагностика скана (Раунд 58, без влияния на логику): строка в журнал — только когда
+// меняется набор закрытых блоков или состояние ожидания; отдельная строка — когда появился
+// незакрытый блок (он пропускается, разбор идёт дальше).
 let diagSig = '';
-function diagScan(page, found, sealed, armed, anchorEnd) {
-  const marks = page.text.split(PC_MARK).length - 1;
-  const parts = found.map((b) => `${commandIdOf(b.json) ?? '-'}${b.complete ? '' : '…'}`);
-  // Хвост открытого блока: последние знаки, которые агент видит на странице.
+let diagOpenId = '';
+function diagScan(found, sealed, armed, anchorEnd) {
+  const idOf = (json) => {
+    const id = commandIdOf(json);
+    return Number.isInteger(id) ? id : '?';
+  };
+  const ids = [...new Set(found.filter((b) => b.complete).map((b) => idOf(b.json)))];
   const open = found.find((b) => !b.complete);
-  const tail = open ? ` хвост открытого блока (${open.json.length} знаков): «${page.text.slice(-120).replace(/\s+/g, ' ')}»` : '';
-  const sig = `${marks}|${parts.join(',')}|${sealed ? 1 : 0}${armed ? 1 : 0}${anchorEnd >= 0 ? 1 : 0}|${document.visibilityState}`;
+  const openId = open ? idOf(open.json) : '';
+  const state = `${sealed ? 1 : 0}${armed ? 1 : 0}${anchorEnd >= 0 ? 1 : 0}`;
+  const sig = `${ids.join(',')}|${openId}|${state}|${document.visibilityState}`;
   if (sig === diagSig) return;
   diagSig = sig;
-  post({ t: 'scandiag', text: `скан: меток @@PC ${marks}, блоки [${parts.join(' ')}]; запечатан ${sealed ? 'да' : 'нет'}, ожидание ${armed ? 'да' : 'нет'}, якорь ${anchorEnd >= 0 ? 'найден' : 'нет'}; последний принятый id ${lastAcceptedId || '-'}, пол ${sessionFloor || '-'}; вкладка ${document.visibilityState}.${tail}` });
+  const announce = open && openId !== diagOpenId;
+  diagOpenId = openId;
+  const note = announce ? ` · незакрытый блок ${openId} пропущен, разбор идёт дальше` : '';
+  post({ t: 'scandiag', text: `скан: блоков ${ids.length} [${ids.join(' ')}]; запечатан ${sealed ? 'да' : 'нет'}, ожидание ${armed ? 'да' : 'нет'}, якорь ${anchorEnd >= 0 ? 'найден' : 'нет'}; вкладка ${document.visibilityState}${note}` });
 }
 
 function scheduleScan() {

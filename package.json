@@ -1,6 +1,6 @@
 {
   "name": "chathands",
-  "version": "0.2.81",
+  "version": "0.2.82",
   "private": true,
   "description": "ChatHands — «руки» для ИИ в обычном веб-чате: окно на AutoHotkey v2 и WebView2 выполняет команды ИИ в выбранной папке Windows",
   "type": "module",
