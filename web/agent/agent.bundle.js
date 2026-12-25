@@ -762,10 +762,13 @@ let diagSig = '';
 function diagScan(page, found, sealed, armed, anchorEnd) {
   const marks = page.text.split(PC_MARK).length - 1;
   const parts = found.map((b) => `${commandIdOf(b.json) ?? '-'}${b.complete ? '' : '…'}`);
+  // Хвост открытого блока: последние знаки, которые агент видит на странице.
+  const open = found.find((b) => !b.complete);
+  const tail = open ? ` хвост открытого блока (${open.json.length} знаков): «${page.text.slice(-120).replace(/\s+/g, ' ')}»` : '';
   const sig = `${marks}|${parts.join(',')}|${sealed ? 1 : 0}${armed ? 1 : 0}${anchorEnd >= 0 ? 1 : 0}|${document.visibilityState}`;
   if (sig === diagSig) return;
   diagSig = sig;
-  post({ t: 'scandiag', text: `скан: меток @@PC ${marks}, блоки [${parts.join(' ')}]; запечатан ${sealed ? 'да' : 'нет'}, ожидание ${armed ? 'да' : 'нет'}, якорь ${anchorEnd >= 0 ? 'найден' : 'нет'}; последний принятый id ${lastAcceptedId || '-'}, пол ${sessionFloor || '-'}; вкладка ${document.visibilityState}` });
+  post({ t: 'scandiag', text: `скан: меток @@PC ${marks}, блоки [${parts.join(' ')}]; запечатан ${sealed ? 'да' : 'нет'}, ожидание ${armed ? 'да' : 'нет'}, якорь ${anchorEnd >= 0 ? 'найден' : 'нет'}; последний принятый id ${lastAcceptedId || '-'}, пол ${sessionFloor || '-'}; вкладка ${document.visibilityState}.${tail}` });
 }
 
 function scheduleScan() {

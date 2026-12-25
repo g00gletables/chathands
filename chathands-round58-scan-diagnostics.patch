@@ -1,5 +1,5 @@
 diff --git a/web/agent/agent.bundle.js b/web/agent/agent.bundle.js
-index c250963..0bca2df 100644
+index c250963..934b029 100644
 --- a/web/agent/agent.bundle.js
 +++ b/web/agent/agent.bundle.js
 @@ -709,6 +709,7 @@ function scan() {
@@ -10,7 +10,7 @@ index c250963..0bca2df 100644
    const nowMs = Date.now();
    for (const block of found) {
      if (!block.complete) {
-@@ -754,6 +755,19 @@ function scan() {
+@@ -754,6 +755,22 @@ function scan() {
    if (fresh.length) post({ t: 'blocks', list: fresh });
  }
  
@@ -21,17 +21,20 @@ index c250963..0bca2df 100644
 +function diagScan(page, found, sealed, armed, anchorEnd) {
 +  const marks = page.text.split(PC_MARK).length - 1;
 +  const parts = found.map((b) => `${commandIdOf(b.json) ?? '-'}${b.complete ? '' : '…'}`);
++  // Хвост открытого блока: последние знаки, которые агент видит на странице.
++  const open = found.find((b) => !b.complete);
++  const tail = open ? ` хвост открытого блока (${open.json.length} знаков): «${page.text.slice(-120).replace(/\s+/g, ' ')}»` : '';
 +  const sig = `${marks}|${parts.join(',')}|${sealed ? 1 : 0}${armed ? 1 : 0}${anchorEnd >= 0 ? 1 : 0}|${document.visibilityState}`;
 +  if (sig === diagSig) return;
 +  diagSig = sig;
-+  post({ t: 'scandiag', text: `скан: меток @@PC ${marks}, блоки [${parts.join(' ')}]; запечатан ${sealed ? 'да' : 'нет'}, ожидание ${armed ? 'да' : 'нет'}, якорь ${anchorEnd >= 0 ? 'найден' : 'нет'}; последний принятый id ${lastAcceptedId || '-'}, пол ${sessionFloor || '-'}; вкладка ${document.visibilityState}` });
++  post({ t: 'scandiag', text: `скан: меток @@PC ${marks}, блоки [${parts.join(' ')}]; запечатан ${sealed ? 'да' : 'нет'}, ожидание ${armed ? 'да' : 'нет'}, якорь ${anchorEnd >= 0 ? 'найден' : 'нет'}; последний принятый id ${lastAcceptedId || '-'}, пол ${sessionFloor || '-'}; вкладка ${document.visibilityState}.${tail}` });
 +}
 +
  function scheduleScan() {
    if (!scanTimer) scanTimer = setTimeout(scan, 250);
  }
 diff --git a/web/agent/agent.src.js b/web/agent/agent.src.js
-index 2133022..9cadbcb 100644
+index 2133022..1790992 100644
 --- a/web/agent/agent.src.js
 +++ b/web/agent/agent.src.js
 @@ -618,6 +618,7 @@ function scan() {
@@ -42,7 +45,7 @@ index 2133022..9cadbcb 100644
    const nowMs = Date.now();
    for (const block of found) {
      if (!block.complete) {
-@@ -663,6 +664,19 @@ function scan() {
+@@ -663,6 +664,22 @@ function scan() {
    if (fresh.length) post({ t: 'blocks', list: fresh });
  }
  
@@ -53,10 +56,13 @@ index 2133022..9cadbcb 100644
 +function diagScan(page, found, sealed, armed, anchorEnd) {
 +  const marks = page.text.split(PC_MARK).length - 1;
 +  const parts = found.map((b) => `${commandIdOf(b.json) ?? '-'}${b.complete ? '' : '…'}`);
++  // Хвост открытого блока: последние знаки, которые агент видит на странице.
++  const open = found.find((b) => !b.complete);
++  const tail = open ? ` хвост открытого блока (${open.json.length} знаков): «${page.text.slice(-120).replace(/\s+/g, ' ')}»` : '';
 +  const sig = `${marks}|${parts.join(',')}|${sealed ? 1 : 0}${armed ? 1 : 0}${anchorEnd >= 0 ? 1 : 0}|${document.visibilityState}`;
 +  if (sig === diagSig) return;
 +  diagSig = sig;
-+  post({ t: 'scandiag', text: `скан: меток @@PC ${marks}, блоки [${parts.join(' ')}]; запечатан ${sealed ? 'да' : 'нет'}, ожидание ${armed ? 'да' : 'нет'}, якорь ${anchorEnd >= 0 ? 'найден' : 'нет'}; последний принятый id ${lastAcceptedId || '-'}, пол ${sessionFloor || '-'}; вкладка ${document.visibilityState}` });
++  post({ t: 'scandiag', text: `скан: меток @@PC ${marks}, блоки [${parts.join(' ')}]; запечатан ${sealed ? 'да' : 'нет'}, ожидание ${armed ? 'да' : 'нет'}, якорь ${anchorEnd >= 0 ? 'найден' : 'нет'}; последний принятый id ${lastAcceptedId || '-'}, пол ${sessionFloor || '-'}; вкладка ${document.visibilityState}.${tail}` });
 +}
 +
  function scheduleScan() {
