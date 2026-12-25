@@ -738,9 +738,18 @@ function scan() {
       const at = solidAt.get(block.start);
       posOk = at !== undefined && at >= anchorEnd;
     }
-    if (idFreshDue(id, lastAcceptedId, sessionFloor, posOk, armed) && fresh.length < 50) {
+    const markId = markFor(location.href);
+    const byId = markId !== null && Number.isInteger(id) && id > Math.max(lastAcceptedId, markId) && anchorIdOk(id, sessionFloor);
+    const freshNow = byId || idFreshDue(id, lastAcceptedId, sessionFloor, posOk, armed);
+    // Диагностика (Раунд 58в): по одной строке на номер — какое условие свежести не выполнено.
+    if (Number.isInteger(id) && !diagSeenIds.has(id) && diagSeenIds.size < 300) {
+      diagSeenIds.add(id);
+      post({ t: 'scandiag', text: `блок ${id}: ${freshNow ? 'свежий' : 'старый'} — по метке ${byId ? 'да' : 'нет'} (метка ${markId ?? '-'}); вооружён ${armed ? 'да' : 'нет'}; по месту ${posOk ? 'да' : 'нет'}; больше последнего принятого (${lastAcceptedId || '-'}) ${id > lastAcceptedId ? 'да' : 'нет'}; не ниже пола (${sessionFloor || '-'}) ${anchorIdOk(id, sessionFloor) ? 'да' : 'нет'}` });
+    }
+    if (freshNow && fresh.length < 50) {
       lastAcceptedId = id;
-      fresh.push({ text: block.json, n: 1, own: typed.has(looseKey(block.json)), after: true, grace: gate.grace });
+      setMark(location.href, Math.max(markId ?? 0, id));
+      fresh.push({ text: block.json, n: 1, own: typed.has(looseKey(block.json)), after: true, byId, grace: gate.grace });
       continue;
     }
     const count = (counts.get(key) || 0) + 1;
@@ -762,6 +771,7 @@ function scan() {
 // незакрытый блок (он пропускается, разбор идёт дальше).
 let diagSig = '';
 let diagOpenId = '';
+const diagSeenIds = new Set(); // номера блоков, по которым уже выведено решение свежести
 function diagScan(found, sealed, armed, anchorEnd) {
   const idOf = (json) => {
     const id = commandIdOf(json);
@@ -866,6 +876,42 @@ function maxBlockId(blocks) {
  * (floor = 0) — решает снимок страницы на момент отправки; известен — блоки прошлых
  * сессий (номер ниже стартового) не принимаются, как бы сайт ни переставил разговор
  * и ни потерял текстовую примету. NaN (номера нет) при известном полу — не годен. */
+// Метка адреса (Раунд 58г): наибольший номер блока, который агент уже видел для этого адреса
+// чата. Хранится в сеансе вкладки: переживает обновление страницы и не зависит от карточек
+// панели (их очистка метку не трогает). Одно число на адрес, адресов не больше сорока.
+const memMarks = {};
+function trimMarks(marks) {
+  const keys = Object.keys(marks);
+  for (const key of keys.slice(0, Math.max(0, keys.length - 40))) delete marks[key];
+  return marks;
+}
+function readStoredMarks() {
+  try {
+    const parsed = JSON.parse(sessionStorage.getItem('chathands.marks') || '{}');
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (err) {
+    return {};
+  }
+}
+function markFor(href) {
+  if (Number.isInteger(memMarks[href])) return memMarks[href];
+  const stored = readStoredMarks()[href];
+  return Number.isInteger(stored) ? stored : null;
+}
+function setMark(href, id) {
+  if (!Number.isInteger(id) || id < 0) return;
+  memMarks[href] = id;
+  trimMarks(memMarks);
+  try {
+    const marks = readStoredMarks();
+    delete marks[href];
+    marks[href] = id;
+    sessionStorage.setItem('chathands.marks', JSON.stringify(trimMarks(marks)));
+  } catch (err) {
+    // хранилища нет: метка живёт до перезагрузки страницы (memMarks)
+  }
+}
+
 function anchorIdOk(id, floor) {
   if (!(floor > 0)) return true;
   return Number.isInteger(id) && id >= floor;
@@ -1511,6 +1557,9 @@ const OPS = {
     pendingKeys = null;
     pendingFloorId = null;
     if (Number.isFinite(message.startId) && message.startId > 0) sessionFloor = Math.round(message.startId);
+    // Метка при отправке: не ниже пола страницы; для новой инструкции — от её стартового номера.
+    const startFloor = Number.isFinite(message.startId) && message.startId > 0 ? Math.round(message.startId) - 1 : 0;
+    setMark(location.href, startFloor > 0 ? Math.max(startFloor, floorId) : Math.max(markFor(location.href) ?? 0, floorId));
     return { ok: true, armed: true };
   },
   pickStart(message) {
@@ -1833,6 +1882,11 @@ function heartbeat() {
   // оборванный блок (история после перезагрузки или чтение разговора).
   const waiting = sentAt > 0 && !responseSent;
   const stillMs = Date.now() - lastActivityAt;
+  // Базовая линия (Раунд 58г): адрес без метки, ответа не ждём, страница стоит 3 секунды —
+  // блоки, которые на ней уже есть, прошлые. Метка — их наибольший номер; новее — свежие.
+  if (!(sentAt > 0) && stillMs >= 3000 && markFor(location.href) === null && text.includes(PC_MARK)) {
+    setMark(location.href, maxBlockId(scanBlocks(text)));
+  }
   if (waiting) {
     lastTail = page.nodes[page.nodes.length - 1] || null;
     pinBottom(lastTail);
