@@ -14,7 +14,7 @@ const PC_MARK = '@@PC';
 
 /**
  * Находит блоки в тексте. Конец блока — закрывающая скобка объекта; пока её нет, блок
- * не завершён.
+ * не завершён, а поиск продолжается со следующей метки.
  * @param {string} text
  * @returns {Array<{start:number, end:number, json:string, complete:boolean}>}
  */
@@ -57,9 +57,11 @@ function scanBlocks(text) {
         }
       }
     }
+    // Незавершённый блок (ответ оборван или не закрыт) не выполняется, но и не закрывает
+    // собой поиск: следующие блоки ищутся дальше по тексту (Раунд 58).
     if (end < 0) {
       found.push({ start: at, end: text.length, json: text.slice(begin), complete: false });
-      break;
+      continue;
     }
     found.push({ start: at, end, json: text.slice(begin, end), complete: true });
     from = end;

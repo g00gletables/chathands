@@ -1,0 +1,173 @@
+diff --git a/PATCHES.md b/PATCHES.md
+index 85796b6..c50c5d3 100644
+--- a/PATCHES.md
++++ b/PATCHES.md
+@@ -2571,3 +2571,24 @@ tests/vectors/host-contract.tsv, README.md, docs/TZ.md).
+ 
+ **Версия.** 0.2.80 (package.json, src/core.ahk, tests/fake-host.mjs,
+ tests/vectors/host-contract.tsv, README.md, docs/TZ.md).
++
++## Раунд 58 — диагностика скана и пропуск незавершённого блока
++
++**Причина (по журналу панели).** Ответ модели 49583 оборвался: закрывающей скобки
++у блока нет, а хвост страницы после него — служебный текст сайта. `scanBlocks`
++останавливался на первом незавершённом блоке, и все блоки после него (49584 и далее)
++агенту не были видны. Карточки прекратились после 49582 именно поэтому.
++
++**Что сделано.**
++- `web/agent/agent.src.js`: `diagScan` — строка в журнал «скан: …» при изменении
++  картины: число меток `@@PC`, блоки по номерам (`…` — не закрыт), запечатан ли ответ,
++  ожидание, якорь, последний принятый id и пол, видимость вкладки, длина открытого
++  блока и хвост страницы. Логика не меняется.
++- `web/shared/engine.js`: обработчик `scandiag` переносит строку в журнал.
++- `web/shared/blocks.js`: незавершённый блок не прерывает разбор — следующие
++  метки ищутся дальше. Незавершённый блок по-прежнему не выполняется.
++- `tests/unit/reply.test.mjs`: сценарий «незавершённый блок не прячет следующий».
++
++**Версия.** 0.2.81 (package.json, src/core.ahk, tests/fake-host.mjs,
++tests/vectors/host-contract.tsv, README.md, docs/TZ.md). Версия отображается
++в программе и в проверке хоста: по ней видно, какая сборка загружена.
+diff --git a/README.md b/README.md
+index a4d1ff6..0cc0acd 100644
+--- a/README.md
++++ b/README.md
+@@ -12,7 +12,7 @@ Windows и сам отправляет результат обратно в ча
+ > исходный код. Для человека порядок тот же: сначала «Как это устроено» и «Что это даёт»,
+ > затем установка и практика, в конце — проверка и разработка.
+ 
+-Версия 0.2.80. Логика покрыта автотестами (185 модульных сценариев и 32 сценария в
++Версия 0.2.81. Логика покрыта автотестами (185 модульных сценариев и 32 сценария в
+ настоящем браузере проходят), окно с
+ настоящим WebView2 проверено в работе. Полное описание требований — в
+ [docs/TZ.md](docs/TZ.md); о том, что проверено и что нет, — в разделе
+diff --git a/docs/TZ.md b/docs/TZ.md
+index 00c6b0d..4711375 100644
+--- a/docs/TZ.md
++++ b/docs/TZ.md
+@@ -1,6 +1,6 @@
+ # ChatHands — техническое задание
+ 
+-Версия документа соответствует ChatHands 0.2.80. Документ описывает, что инструмент должен
++Версия документа соответствует ChatHands 0.2.81. Документ описывает, что инструмент должен
+ делать и каким правилам подчиняться. Состояние реализации и проверки каждого раздела — в
+ [разделе 11](#11-проверка-и-приёмка) и в `README.md`.
+ 
+diff --git a/package.json b/package.json
+index 9354117..f192b27 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "chathands",
+-  "version": "0.2.80",
++  "version": "0.2.81",
+   "private": true,
+   "description": "ChatHands — «руки» для ИИ в обычном веб-чате: окно на AutoHotkey v2 и WebView2 выполняет команды ИИ в выбранной папке Windows",
+   "type": "module",
+diff --git a/src/core.ahk b/src/core.ahk
+index 60ddbc4..6ddfd60 100644
+--- a/src/core.ahk
++++ b/src/core.ahk
+@@ -315,7 +315,7 @@ class HandsText {
+ 
+ ; ───────────────────────── ядро ─────────────────────────
+ class HandsCore {
+-    static Version := '0.2.80'
++    static Version := '0.2.81'
+ 
+     ; Типы файлов, которые команда open открывает без включённого запуска программ.
+     static SafeOpenTypes := HandsCore.MakeSet('txt md log csv tsv json xml yaml yml ini pdf png jpg jpeg gif bmp webp docx xlsx pptx rtf odt ods odp html htm')
+diff --git a/tests/fake-host.mjs b/tests/fake-host.mjs
+index cf8313f..fdbe9c9 100644
+--- a/tests/fake-host.mjs
++++ b/tests/fake-host.mjs
+@@ -213,7 +213,7 @@ export function createFakeHost(options = {}) {
+   }
+ 
+   const core = {
+-    hello: () => ['0.2.80', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
++    hello: () => ['0.2.81', 'fake', 'fake-os', state.root, state.policy, 'C:\\FakeData', state.elevated ? 1 : 0, state.networkRoot ? 1 : 0, state.fullTrust ? 1 : 0],
+     'ws.choose'() {
+       if (!state.pick) throw new HandsError('cancelled', 'папка не выбрана');
+       if (!/^[a-z]:\\[^\\]/i.test(state.pick) || /^[a-z]:\\(windows|program files|users)(\\|$)/i.test(state.pick)) throw new HandsError('bad_root', 'системная папка рабочей папкой быть не может');
+diff --git a/tests/unit/reply.test.mjs b/tests/unit/reply.test.mjs
+index 6d7e632..90b1d22 100644
+--- a/tests/unit/reply.test.mjs
++++ b/tests/unit/reply.test.mjs
+@@ -223,3 +223,11 @@ test('anchorAcceptDue: якорь судит только ждущего, вид
+   assert.equal(anchorAcceptDue(true, true, false, false), false, 'кнопка не вернулась к готовности');
+   assert.equal(anchorAcceptDue(true, true, true, true), false, 'в этом ожидании якорь уже срабатывал');
+ });
++
++test('scanBlocks: незавершённый блок не прячет следующие — блок после него находится (Раунд 58)', () => {
++  const found = scanBlocks('@@PC {"id":"49583","steps":[["fs.write","a","обрыв ответа"]] хвост страницы @@PC {"id":"49584","steps":[]}');
++  assert.equal(found.length, 2, 'оба блока найдены');
++  assert.equal(found[0].complete, false, 'первый не закрыт');
++  assert.equal(found[1].complete, true, 'второй закрыт');
++  assert.equal(commandIdOf(found[1].json), 49584, 'это блок 49584');
++});
+diff --git a/tests/vectors/host-contract.tsv b/tests/vectors/host-contract.tsv
+index 86d1feb..3236e89 100644
+--- a/tests/vectors/host-contract.tsv
++++ b/tests/vectors/host-contract.tsv
+@@ -90,7 +90,7 @@ store.append	settings	x	=>	err	bad_args
+ store.set	journal	x	=>	err	bad_args
+ 
+ # запуск программ: выключен, пока пользователь не включит его в окне Windows
+-hello	=>	ok	0.2.80	*	*	*	deny	*	0	*	0
++hello	=>	ok	0.2.81	*	*	*	deny	*	0	*	0
+ cfg.runPolicy	=>	ok	deny	0
+ proc.run	echo 1	=>	err	run_disabled
+ fs.write	tool.exe	MZ	=>	ok	2	0	utf-8
+diff --git a/web/agent/agent.bundle.js b/web/agent/agent.bundle.js
+index 934b029..22707e2 100644
+--- a/web/agent/agent.bundle.js
++++ b/web/agent/agent.bundle.js
+@@ -14,7 +14,7 @@ const PC_MARK = '@@PC';
+ 
+ /**
+  * Находит блоки в тексте. Конец блока — закрывающая скобка объекта; пока её нет, блок
+- * не завершён.
++ * не завершён, а поиск продолжается со следующей метки.
+  * @param {string} text
+  * @returns {Array<{start:number, end:number, json:string, complete:boolean}>}
+  */
+@@ -57,9 +57,11 @@ function scanBlocks(text) {
+         }
+       }
+     }
++    // Незавершённый блок (ответ оборван или не закрыт) не выполняется, но и не закрывает
++    // собой поиск: следующие блоки ищутся дальше по тексту (Раунд 58).
+     if (end < 0) {
+       found.push({ start: at, end: text.length, json: text.slice(begin), complete: false });
+-      break;
++      continue;
+     }
+     found.push({ start: at, end, json: text.slice(begin, end), complete: true });
+     from = end;
+diff --git a/web/shared/blocks.js b/web/shared/blocks.js
+index 84f5556..73696e3 100644
+--- a/web/shared/blocks.js
++++ b/web/shared/blocks.js
+@@ -5,7 +5,7 @@ const PC_MARK = '@@PC';
+ 
+ /**
+  * Находит блоки в тексте. Конец блока — закрывающая скобка объекта; пока её нет, блок
+- * не завершён.
++ * не завершён, а поиск продолжается со следующей метки.
+  * @param {string} text
+  * @returns {Array<{start:number, end:number, json:string, complete:boolean}>}
+  */
+@@ -48,9 +48,11 @@ function scanBlocks(text) {
+         }
+       }
+     }
++    // Незавершённый блок (ответ оборван или не закрыт) не выполняется, но и не закрывает
++    // собой поиск: следующие блоки ищутся дальше по тексту (Раунд 58).
+     if (end < 0) {
+       found.push({ start: at, end: text.length, json: text.slice(begin), complete: false });
+-      break;
++      continue;
+     }
+     found.push({ start: at, end, json: text.slice(begin, end), complete: true });
+     from = end;

@@ -223,3 +223,11 @@ test('anchorAcceptDue: якорь судит только ждущего, вид
   assert.equal(anchorAcceptDue(true, true, false, false), false, 'кнопка не вернулась к готовности');
   assert.equal(anchorAcceptDue(true, true, true, true), false, 'в этом ожидании якорь уже срабатывал');
 });
+
+test('scanBlocks: незавершённый блок не прячет следующие — блок после него находится (Раунд 58)', () => {
+  const found = scanBlocks('@@PC {"id":"49583","steps":[["fs.write","a","обрыв ответа"]] хвост страницы @@PC {"id":"49584","steps":[]}');
+  assert.equal(found.length, 2, 'оба блока найдены');
+  assert.equal(found[0].complete, false, 'первый не закрыт');
+  assert.equal(found[1].complete, true, 'второй закрыт');
+  assert.equal(commandIdOf(found[1].json), 49584, 'это блок 49584');
+});
