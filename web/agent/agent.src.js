@@ -618,6 +618,7 @@ function scan() {
     anchorLostPosted = false;
   }
   if (stableSince.size > 3000) stableSince.clear(); // длинный разговор не копит карту бесконечно
+  diagScan(page, found, sealed, armed, anchorEnd);
   const nowMs = Date.now();
   for (const block of found) {
     if (!block.complete) {
@@ -661,6 +662,19 @@ function scan() {
     }
   }
   if (fresh.length) post({ t: 'blocks', list: fresh });
+}
+
+// Диагностика скана (Раунд 58, без влияния на логику): панель получает строку только
+// тогда, когда картина меняется — число меток, блоки по номерам (… — не закрыт),
+// запечатан ли ответ, состояние свежести и видимость вкладки.
+let diagSig = '';
+function diagScan(page, found, sealed, armed, anchorEnd) {
+  const marks = page.text.split(PC_MARK).length - 1;
+  const parts = found.map((b) => `${commandIdOf(b.json) ?? '-'}${b.complete ? '' : '…'}`);
+  const sig = `${marks}|${parts.join(',')}|${sealed ? 1 : 0}${armed ? 1 : 0}${anchorEnd >= 0 ? 1 : 0}|${document.visibilityState}`;
+  if (sig === diagSig) return;
+  diagSig = sig;
+  post({ t: 'scandiag', text: `скан: меток @@PC ${marks}, блоки [${parts.join(' ')}]; запечатан ${sealed ? 'да' : 'нет'}, ожидание ${armed ? 'да' : 'нет'}, якорь ${anchorEnd >= 0 ? 'найден' : 'нет'}; последний принятый id ${lastAcceptedId || '-'}, пол ${sessionFloor || '-'}; вкладка ${document.visibilityState}` });
 }
 
 function scheduleScan() {
